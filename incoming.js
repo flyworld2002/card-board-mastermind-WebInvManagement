@@ -165,19 +165,31 @@ const isOpen = (o) => !o.received_at && o.status !== 'cancelled';
 // seller/your messages, the carrier's latest scan or delivery, a TCGplayer status change seen on the order pages,
 // a message you sent through Grok, or when you marked it received. Falls back to the order date.
 const MON = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
-function carrierEventDate(o) {
-    if (o.carrier_delivered_on) return o.carrier_delivered_on;
-    const m = String(o.carrier_summary || '').match(/^([A-Z][a-z]{2})\w*\s+(\d{1,2})\b/);
-    if (!m || MON[m[1]] === undefined) return null;
-    const now = new Date();
-    let d = new Date(now.getFullYear(), MON[m[1]], +m[2]);
-    if (d - now > 7 * 86400000) d = new Date(now.getFullYear() - 1, MON[m[1]], +m[2]);   // "Dec 30" seen in January
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const pad = (n) => String(n).padStart(2, '0');
+// a sortable local key: "YYYY-MM-DDTHH:MM" when the time is known, "YYYY-MM-DD" when only the date is
+const localKey = (d, withTime = true) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}${withTime ? `T${pad(d.getHours())}:${pad(d.getMinutes())}` : ''}`;
+function toKey(v) {
+    if (!v) return null;
+    const t = String(v);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t;                       // a plain date (no time known)
+    const d = new Date(t);
+    return isNaN(d) ? t.slice(0, 10) : localKey(d);                    // a timestamp: shown in your time zone
 }
-const day = (v) => (v ? String(v).slice(0, 10) : null);
+// the carrier's latest event from the tracking summary, e.g. "Nov 28 12:31 PM Delivered, Albertson NY"
+function carrierEventKey(o) {
+    const m = String(o.carrier_summary || '').match(/^([A-Z][a-z]{2})\w*\s+(\d{1,2})\b(?:,?\s+(\d{1,2}):(\d{2})\s*([AP]M))?/i);
+    if (m && MON[m[1]] !== undefined) {
+        const now = new Date();
+        let h = m[3] ? (+m[3] % 12) + (/p/i.test(m[5]) ? 12 : 0) : 0;
+        let d = new Date(now.getFullYear(), MON[m[1]], +m[2], h, m[4] ? +m[4] : 0);
+        if (d - now > 7 * 86400000) d.setFullYear(now.getFullYear() - 1);   // "Dec 30" seen in January
+        return localKey(d, !!m[3]);
+    }
+    return o.carrier_delivered_on || null;
+}
 function lastActivity(o) {
     const c = [];
-    const add = (date, what) => { if (date) c.push([day(date), what]); };
+    const add = (v, what) => { const k = toKey(v); if (k) c.push([k, what]); };
     for (const t of state.threads.get(o.order_number) || []) {
         const msgs = state.messages.get(t.thread_id) || [];
         const last = msgs[msgs.length - 1];
@@ -185,12 +197,20 @@ function lastActivity(o) {
         else add(t.last_date, 'message');
     }
     for (const m of state.outbox.get(o.order_number) || []) add(m.sent_at, 'you sent a message');
-    add(carrierEventDate(o), o.carrier_delivered_on ? 'delivered' : 'carrier scan');
+    const ck = carrierEventKey(o);
+    if (ck) c.push([ck, o.carrier_delivered_on ? 'delivered' : 'carrier scan']);
     add(o.last_changed_at, 'status change');
     add(o.received_at, 'marked received');
-    if (!c.length) return { date: day(o.ordered_on), what: 'ordered' };
+    if (!c.length) return { key: toKey(o.ordered_on), what: 'ordered' };
     c.sort((a, b) => b[0].localeCompare(a[0]));
-    return { date: c[0][0], what: c[0][1] };
+    return { key: c[0][0], what: c[0][1] };
+}
+function fmtActivity(key) {
+    if (!key) return '—';
+    const [d, t] = key.split('T');
+    if (!t) return fmtDate(d);
+    const [h, m] = t.split(':').map(Number);
+    return `${fmtDate(d)}, ${(h % 12) || 12}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`;
 }
 const expectedOn = (o) => o.carrier_delivered_on || o.carrier_est_delivery || o.est_delivery || null;
 
@@ -198,7 +218,7 @@ const expectedOn = (o) => o.carrier_delivered_on || o.carrier_est_delivery || o.
 const SORT = (window.__cbmIncSort ||= { key: 'ordered', asc: false });
 const SORT_KEYS = {
     ordered: (o) => day(o.ordered_on) || '',
-    activity: (o) => lastActivity(o).date || '',
+    activity: (o) => lastActivity(o).key || '',
     seller: (o) => String(o.seller || '').toLowerCase(),
     expected: (o) => expectedOn(o) || '9999-12-31',
 };
@@ -428,7 +448,7 @@ function rowHtml(o) {
     return `
         <tr class="inc-row" data-order="${esc(o.order_number)}" style="cursor:pointer;">
             <td style="padding:8px 6px;">${esc(fmtDate(o.ordered_on))}</td>
-            ${(() => { const a = lastActivity(o); return `<td style="padding:8px 6px; white-space:nowrap;">${esc(fmtDate(a.date))}<div style="font-size:11px; color:var(--text-secondary);">${esc(a.what)}</div></td>`; })()}
+            ${(() => { const a = lastActivity(o); return `<td style="padding:8px 6px; white-space:nowrap;">${esc(fmtActivity(a.key))}<div style="font-size:11px; color:var(--text-secondary);">${esc(a.what)}</div></td>`; })()}
             <td style="padding:8px 6px;">
                 <div style="font-weight:500;">${esc(o.seller)}</div>
                 <div style="font-size:11px; color:var(--text-secondary);">${esc(o.order_number)}</div>
