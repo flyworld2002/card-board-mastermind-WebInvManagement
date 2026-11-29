@@ -27,7 +27,7 @@ const ALERT_TEXT = {
     carrier_delivered: (d) => d === 0 ? 'Delivered today, not marked received yet' : `Delivered ${d} day${d === 1 ? '' : 's'} ago, not marked received yet`,
 };
 const FILTERS = [
-    ['open', 'On order'], ['followups', 'Follow-ups'], ['rate', 'Rate sellers'], ['alerts', 'Needs a look'], ['cancelled', 'Cancelled'],
+    ['open', 'On order'], ['messages', 'Messages'], ['followups', 'Follow-ups'], ['rate', 'Rate sellers'], ['alerts', 'Needs a look'], ['cancelled', 'Cancelled'],
     ['refunds', 'Refunds'], ['received', 'Received'],
 ];
 
@@ -253,6 +253,7 @@ function derived() {
     const open = state.orders.filter(isOpen);
     const flagged = open.filter(o => state.alerts.has(o.order_number));
     const counts = {
+        messages: [...state.threads.values()].flat().filter(t => (state.messages.get(t.thread_id) || []).some(m => m.direction === 'in' && !m.seen_at)).length,
         open: open.length, followups: state.orders.filter(o => state.followups.has(o.order_number)).length, rate: state.rateCount, alerts: flagged.length,
         cancelled: state.orders.filter(o => o.status === 'cancelled').length,
         refunds: state.orders.filter(o => Number(o.refund_total) > 0).length,
@@ -326,6 +327,121 @@ function wireTop(container) {
     }));
 }
 
+// ── Messages tab: every seller conversation in one place, newest activity first ─────────────────────
+// New (unread by you) first-class, plus "waiting on seller" / "seller replied", and your messages that are still
+// on their way through Grok. Opening a conversation marks its new messages as read (same as opening the order).
+const MSGV = (window.__cbmIncMsg ||= { sub: 'all', open: null });
+
+function conversations() {
+    const q = state.seller.trim().toLowerCase();
+    const byOrder = new Map(state.orders.map(o => [o.order_number, o]));
+    const list = [];
+    for (const [orderNumber, threads] of state.threads) {
+        const o = byOrder.get(orderNumber);
+        if (q && !`${o?.seller || ''} ${orderNumber}`.toLowerCase().includes(q)) continue;
+        for (const t of threads) {
+            const msgs = state.messages.get(t.thread_id) || [];
+            const last = msgs[msgs.length - 1];
+            const unseen = msgs.filter(m => m.direction === 'in' && !m.seen_at).length;
+            list.push({ t, o, orderNumber, msgs, last, unseen,
+                        date: (last && last.sent_on) || t.last_date || '',
+                        turn: last ? (last.direction === 'in' ? 'seller' : 'you') : null });
+        }
+    }
+    list.sort((a, b) => (b.unseen > 0) - (a.unseen > 0) || String(b.date).localeCompare(String(a.date)));
+    return list;
+}
+
+function pendingOutbox() {
+    const q = state.seller.trim().toLowerCase();
+    const out = [];
+    for (const [orderNumber, rows] of state.outbox)
+        for (const m of rows) {
+            if (!['draft', 'approved', 'exported', 'failed', 'unknown'].includes(m.status)) continue;
+            if (q && !`${m.seller || ''} ${orderNumber}`.toLowerCase().includes(q)) continue;
+            out.push(m);
+        }
+    return out.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+}
+
+function drawMessagesTab(container, wrap) {
+    const all = conversations();
+    const pend = pendingOutbox();
+    const counts = { all: all.length, new: all.filter(c => c.unseen).length, waiting: all.filter(c => c.turn === 'you').length,
+                     replied: all.filter(c => c.turn === 'seller').length, outgoing: pend.length };
+    const SUBS = [['all', 'All'], ['new', 'New'], ['waiting', 'Waiting on seller'], ['replied', 'Seller replied'], ['outgoing', 'Your messages going out']];
+    const shown = MSGV.sub === 'new' ? all.filter(c => c.unseen) : MSGV.sub === 'waiting' ? all.filter(c => c.turn === 'you')
+                : MSGV.sub === 'replied' ? all.filter(c => c.turn === 'seller') : all;
+    const chip = (txt, color) => `<span style="font-size:11px; padding:1px 8px; border-radius:10px; border:1px solid ${color}; color:${color}; margin-left:6px;">${txt}</span>`;
+    const convHtml = (c) => {
+        const key = `${c.orderNumber}|${c.t.thread_id}`;
+        const open = MSGV.open === key;
+        const status = c.unseen ? chip(`${c.unseen} new`, 'var(--accent)')
+            : c.turn === 'you' ? chip(`waiting on seller since ${fmtDate(c.date)}`, 'var(--warning)')
+            : c.turn === 'seller' ? chip('seller replied', 'var(--success)') : '';
+        const preview = c.last ? `${c.last.direction === 'in' ? esc(c.last.sender) : 'You'}: ${esc(String(c.last.body || '').replace(/\s+/g, ' ').slice(0, 160))}` : '';
+        return `
+        <div class="msg-conv" data-key="${esc(key)}" data-order="${esc(c.orderNumber)}" style="border:1px solid ${c.unseen ? 'var(--accent)' : 'var(--border)'}; border-radius:8px; padding:8px 12px; margin-bottom:8px;">
+            <div class="msg-head" style="cursor:pointer;">
+                <div style="display:flex; gap:10px; align-items:baseline; flex-wrap:wrap;">
+                    <strong>${esc(c.o?.seller || c.t.seller || '')}</strong>
+                    <span style="font-size:12px;">${esc(c.t.subject || 'Message')}</span>${status}
+                    <span style="margin-left:auto; font-size:12px; color:var(--text-secondary);">${esc(fmtDate(c.date))} · ${c.msgs.length} message${c.msgs.length === 1 ? '' : 's'}</span>
+                </div>
+                <div style="font-size:11px; color:var(--text-secondary);">Order ${esc(c.orderNumber)}${c.o ? ` · ordered ${esc(fmtDate(c.o.ordered_on))} · ${esc(STATUS_LABEL[c.o.status] || c.o.status)}${c.o.received_at ? ', received' : ''}` : ''}</div>
+                ${open ? '' : `<div style="font-size:12px; margin-top:3px; ${c.unseen ? 'font-weight:600;' : ''}">${preview}</div>`}
+            </div>
+            ${open ? `
+                <div style="margin-top:6px;">
+                    ${c.msgs.map(m => `
+                        <div style="margin-top:5px; padding-left:8px; border-left:3px solid ${m.direction === 'in' ? 'var(--accent)' : 'var(--border)'};">
+                            <div style="font-size:11px; color:var(--text-secondary);">${esc(m.sender)} · ${esc(fmtDate(m.sent_on))}${m.direction === 'in' && !m.seen_at ? ' · <span style="color:var(--accent); font-weight:600;">new</span>' : ''}</div>
+                            <div style="font-size:12px; white-space:pre-wrap;">${esc(m.body)}</div>
+                        </div>`).join('')}
+                    <div style="display:flex; gap:8px; margin-top:8px;">
+                        <button class="btn btn-primary msg-reply" data-order="${esc(c.orderNumber)}" style="font-size:12px;">Reply / message seller</button>
+                        <button class="btn msg-goto" data-order="${esc(c.orderNumber)}" style="font-size:12px;">Open the order</button>
+                    </div>
+                </div>` : ''}
+        </div>`;
+    };
+    const outHtml = (m) => `
+        <div style="border:1px dashed var(--border); border-radius:8px; padding:8px 12px; margin-bottom:8px;">
+            <div style="display:flex; gap:10px; align-items:baseline; flex-wrap:wrap;">
+                <strong>To ${esc(m.seller)}</strong><span style="font-size:12px;">${esc(m.subject)}</span>
+                <span style="font-size:12px; color:${(OB_STATUS[m.status] || [])[1] || 'var(--text-secondary)'}; font-weight:600;">${esc((OB_STATUS[m.status] || [m.status])[0])}</span>
+                <span style="margin-left:auto; font-size:12px; color:var(--text-secondary);">${esc(fmtDate(String(m.created_at).slice(0, 10)))}</span>
+            </div>
+            <div style="font-size:11px; color:var(--text-secondary);">Order ${esc(m.order_number)}</div>
+            <div style="font-size:12px; margin-top:3px;">${esc(String(m.body || '').replace(/\s+/g, ' ').slice(0, 160))}</div>
+            <div style="margin-top:6px;"><button class="btn msg-goto" data-order="${esc(m.order_number)}" style="font-size:12px;">Open the order</button></div>
+        </div>`;
+    wrap.innerHTML = `
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
+            ${SUBS.map(([k, l]) => `<button class="btn msg-sub" data-s="${k}" style="font-size:12px; ${MSGV.sub === k ? 'background:var(--accent); color:#fff;' : ''}">${l} (${counts[k]})</button>`).join('')}
+        </div>
+        ${MSGV.sub === 'outgoing'
+            ? (pend.length ? pend.map(outHtml).join('') : '<p style="color:var(--text-secondary);">Nothing on its way: every message you approved has gone out.</p>')
+            : (shown.length ? shown.map(convHtml).join('') : '<p style="color:var(--text-secondary);">No conversations here.</p>')}`;
+    wrap.querySelectorAll('.msg-sub').forEach(b => b.addEventListener('click', () => { MSGV.sub = b.dataset.s; MSGV.open = null; drawMessagesTab(container, wrap); }));
+    wrap.querySelectorAll('.msg-head').forEach(h => h.addEventListener('click', async () => {
+        const box = h.closest('.msg-conv');
+        MSGV.open = MSGV.open === box.dataset.key ? null : box.dataset.key;
+        if (MSGV.open) await markSeen(container, box.dataset.order);
+        drawMessagesTab(container, wrap);
+        const b = container.querySelector('.inc-filter[data-f="messages"]');
+        if (b) b.textContent = `Messages (${derived().counts.messages})`;
+    }));
+    wrap.querySelectorAll('.msg-reply').forEach(b => b.addEventListener('click', () => openMessage(container, { orderNumber: b.dataset.order })));
+    wrap.querySelectorAll('.msg-goto').forEach(b => b.addEventListener('click', () => {
+        const o = state.orders.find(x => x.order_number === b.dataset.order);
+        state.filter = !o ? 'open' : o.status === 'cancelled' ? 'cancelled' : o.received_at ? 'received' : 'open';
+        state.openOrder = b.dataset.order;
+        state.seller = b.dataset.order;
+        draw(container);
+    }));
+}
+
 function draw(container) {
     const { counts } = derived();
 
@@ -383,6 +499,7 @@ function wireRows(container, root) {
 
 function drawTable(container) {
     const wrap = container.querySelector('#inc-table');
+    if (state.filter === 'messages') { drawMessagesTab(container, wrap); return; }
     if (state.filter === 'rate') {
         // the Rate sellers tab has its own screen (rate-sellers.js)
         import(`./rate-sellers.js?v=${Date.now()}`).then(m => m.renderRateSellers(wrap, { onChange: (n) => {
@@ -786,6 +903,7 @@ async function softRefresh(container) {
         if (fix) fix.textContent = `Fix card matches${state.toFix ? ` (${state.toFix} lines)` : ''}`;
         window.__cbmRefreshIncomingBadge?.();
         window.__cbmSyncLogChanges?.([...changed].map(n => { const o = state.orders.find(x => x.order_number === n); return o ? `${o.seller} (${n.slice(0, 8)})` : n; }));
+        if (state.filter === 'messages') { if (changed.size && !isEditing(container.querySelector('#inc-table'))) drawTable(container); return; }
         if (state.filter === 'rate' || !changed.size) return;      // the Rate sellers screen is redrawn when you open it
 
         const wrap = container.querySelector('#inc-table');
