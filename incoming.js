@@ -166,6 +166,7 @@ const isOpen = (o) => !o.received_at && o.status !== 'cancelled';
 // a message you sent through Grok, or when you marked it received. Falls back to the order date.
 const MON = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
 const pad = (n) => String(n).padStart(2, '0');
+const day = (v) => (v ? String(v).slice(0, 10) : null);
 // a sortable local key: "YYYY-MM-DDTHH:MM" when the time is known, "YYYY-MM-DD" when only the date is
 const localKey = (d, withTime = true) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}${withTime ? `T${pad(d.getHours())}:${pad(d.getMinutes())}` : ''}`;
 function toKey(v) {
