@@ -35,7 +35,6 @@
     import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
     const URL = 'https://kfxukzvuufmowapjagro.supabase.co';
     const KEY = 'sb_publishable_D6suMyjdFr7vKDgGdo5DJQ_v36kiBUe';
-    const LABELS = { wrong_condition: 'Wrong condition', wrong_item: 'Wrong item', error: 'Error card', grading: 'Held for grading', waiting_seller: 'Waiting on seller' };
     const esc = (s) => (s ?? '').toString().replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const out = document.getElementById('out');
     const token = new URLSearchParams(location.search).get('t');
@@ -52,13 +51,6 @@
             const img = (p) => `<a href="${URL}/storage/v1/object/public/tcg-held-photos/${encodeURI(p)}" target="_blank" rel="noopener"><img loading="lazy" alt="" src="${URL}/storage/v1/object/public/tcg-held-photos/${encodeURI(p)}"></a>`;
             const KIND = { slip: 'Packing slip', contents: 'Opened contents', package: 'Package', other: 'Photo' };
             const parts = [];
-            const missing = data.missing || [];
-            if (missing.length) parts.push(`
-                <section class="card">
-                    <h2>Missing from the package</h2>
-                    <div class="meta">These cards are on the order but were not in the package:</div>
-                    <ul style="margin:6px 0 0 18px; padding:0;">${missing.map(m => `<li>${esc(m.card_name)}${m.card_number ? ` #${esc(m.card_number)}` : ''}${m.qty > 1 ? ` x${esc(m.qty)}` : ''}</li>`).join('')}</ul>
-                </section>`);
             const op = data.order_photos || [];
             if (op.length) parts.push(`
                 <section class="card">
@@ -69,7 +61,6 @@
                 <section class="card">
                     <h2>${esc(c.card_name)}${c.card_number ? ` #${esc(c.card_number)}` : ''}</h2>
                     <div class="meta">${c.received ? `Ordered: ${esc(c.card_name)}${c.condition ? ` (${esc(c.condition)})` : ''} · Received: ${esc(c.received)}` : `${esc(c.set)}${c.condition ? ` · listed as ${esc(c.condition)}` : ''}`}</div>
-                    <div>${(c.flags || []).map(f => `<span class="flag">${esc(LABELS[f] || f)}</span>`).join('')}</div>
                     <div class="photos">${(c.photos || []).map(img).join('')}</div>
                 </section>`);
             out.innerHTML = parts.length ? parts.join('') : '<p class="msg">No photos have been added to this order yet.</p>';

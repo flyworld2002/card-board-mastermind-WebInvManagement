@@ -166,7 +166,9 @@ function cardHtml(c) {
                 ${c.note ? `<span style="font-size:12px; color:var(--text-secondary);">${esc(c.note)}</span>` : ''}
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-                ${photos.map(p => `<a href="${esc(photoUrl(p.path))}" target="_blank" rel="noopener"><img src="${esc(photoUrl(p.path))}" loading="lazy" style="width:56px; height:76px; object-fit:cover; border-radius:4px; border:1px solid var(--border);" /></a>`).join('')}
+                ${photos.map(p => `<span style="position:relative; display:inline-block;"><a href="${esc(photoUrl(p.path))}" target="_blank" rel="noopener"><img src="${esc(photoUrl(p.path))}" loading="lazy" style="width:56px; height:76px; object-fit:cover; border-radius:4px; border:1px solid var(--border);" /></a>
+                    <button class="held-photo-del" data-id="${esc(p.id)}" data-path="${esc(p.path)}" title="Delete this photo (also removes it from the seller's photo page)"
+                        style="position:absolute; top:-6px; right:-6px; width:18px; height:18px; padding:0; border-radius:50%; border:1px solid var(--border); background:var(--bg-secondary); color:var(--danger); font-size:11px; line-height:16px; cursor:pointer;">✕</button></span>`).join('')}
                 ${active ? `<label class="btn" style="font-size:12px; cursor:pointer;">Add photos
                     <input type="file" class="held-photo-input" accept="image/*" multiple style="display:none;" /></label>` : ''}
             </div>
@@ -330,6 +332,16 @@ function wire(container) {
         const id = el.dataset.id;
         const card = state.cards.find(c => c.id === id);
         el.querySelector('.held-photo-input')?.addEventListener('change', (e) => uploadPhotos(container, card, [...e.target.files]));
+        el.querySelectorAll('.held-photo-del').forEach(b => b.addEventListener('click', async (e) => {
+            e.preventDefault(); e.stopPropagation();
+            if (!confirm("Delete this photo? It also disappears from the seller's photo page.")) return;
+            b.disabled = true;
+            const rm = await supabase.storage.from(BUCKET).remove([b.dataset.path]);
+            if (rm.error) { b.disabled = false; alert(`Could not delete: ${rm.error.message}`); return; }
+            const { error } = await supabase.from('tcg_held_photos').delete().eq('id', b.dataset.id);
+            if (error) { alert(error.message); return; }
+            await reload(container, 'Photo deleted.');
+        }));
         el.querySelector('.held-edit')?.addEventListener('click', () => { state.edit = state.edit === id ? null : id; draw(container); });
         el.querySelector('.held-save')?.addEventListener('click', async () => {
             const flags = [...el.querySelectorAll('.held-flag:checked')].map(c => c.value);
