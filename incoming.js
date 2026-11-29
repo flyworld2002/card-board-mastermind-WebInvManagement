@@ -253,7 +253,7 @@ function derived() {
     const open = state.orders.filter(isOpen);
     const flagged = open.filter(o => state.alerts.has(o.order_number));
     const counts = {
-        messages: [...state.threads.values()].flat().filter(t => (state.messages.get(t.thread_id) || []).some(m => m.direction === 'in' && !m.seen_at)).length,
+        messages: [...state.threads.entries()].filter(([, ts]) => ts.some(t => (state.messages.get(t.thread_id) || []).some(m => m.direction === 'in' && !m.seen_at))).length,
         open: open.length, followups: state.orders.filter(o => state.followups.has(o.order_number)).length, rate: state.rateCount, alerts: flagged.length,
         cancelled: state.orders.filter(o => o.status === 'cancelled').length,
         refunds: state.orders.filter(o => Number(o.refund_total) > 0).length,
@@ -364,43 +364,64 @@ function pendingOutbox() {
     return out.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
 }
 
+// One card per ORDER holding all of its conversations. Orders with new messages first, then by the latest message
+// date across the order's conversations, newest first. A filter keeps an order when any of its conversations match.
 function drawMessagesTab(container, wrap) {
     const all = conversations();
     const pend = pendingOutbox();
-    const counts = { all: all.length, new: all.filter(c => c.unseen).length, waiting: all.filter(c => c.turn === 'you').length,
-                     replied: all.filter(c => c.turn === 'seller').length, outgoing: pend.length };
+    const groups = [];
+    const byOrder = new Map();
+    for (const c of all) {
+        if (!byOrder.has(c.orderNumber)) { const g = { orderNumber: c.orderNumber, o: c.o, convs: [] }; byOrder.set(c.orderNumber, g); groups.push(g); }
+        byOrder.get(c.orderNumber).convs.push(c);
+    }
+    for (const g of groups) {
+        g.unseen = g.convs.reduce((n, c) => n + c.unseen, 0);
+        g.date = g.convs.map(c => String(c.date || '')).sort().pop() || '';
+        g.latest = g.convs.slice().sort((a, b) => String(b.date).localeCompare(String(a.date)))[0];
+        g.msgCount = g.convs.reduce((n, c) => n + c.msgs.length, 0);
+    }
+    groups.sort((a, b) => (b.unseen > 0) - (a.unseen > 0) || b.date.localeCompare(a.date));
+    const match = { all: () => true, new: (g) => g.unseen > 0, waiting: (g) => g.convs.some(c => c.turn === 'you'), replied: (g) => g.convs.some(c => c.turn === 'seller') };
+    const counts = { all: groups.length, new: groups.filter(match.new).length, waiting: groups.filter(match.waiting).length,
+                     replied: groups.filter(match.replied).length, outgoing: pend.length };
     const SUBS = [['all', 'All'], ['new', 'New'], ['waiting', 'Waiting on seller'], ['replied', 'Seller replied'], ['outgoing', 'Your messages going out']];
-    const shown = MSGV.sub === 'new' ? all.filter(c => c.unseen) : MSGV.sub === 'waiting' ? all.filter(c => c.turn === 'you')
-                : MSGV.sub === 'replied' ? all.filter(c => c.turn === 'seller') : all;
+    const shown = groups.filter(match[MSGV.sub] || match.all);
     const chip = (txt, color) => `<span style="font-size:11px; padding:1px 8px; border-radius:10px; border:1px solid ${color}; color:${color}; margin-left:6px;">${txt}</span>`;
-    const convHtml = (c) => {
-        const key = `${c.orderNumber}|${c.t.thread_id}`;
-        const open = MSGV.open === key;
-        const status = c.unseen ? chip(`${c.unseen} new`, 'var(--accent)')
-            : c.turn === 'you' ? chip(`waiting on seller since ${fmtDate(c.date)}`, 'var(--warning)')
-            : c.turn === 'seller' ? chip('seller replied', 'var(--success)') : '';
-        const preview = c.last ? `${c.last.direction === 'in' ? esc(c.last.sender) : 'You'}: ${esc(String(c.last.body || '').replace(/\s+/g, ' ').slice(0, 160))}` : '';
+    const convStatus = (c) => c.unseen ? chip(`${c.unseen} new`, 'var(--accent)')
+        : c.turn === 'you' ? chip(`waiting on seller since ${fmtDate(c.date)}`, 'var(--warning)')
+        : c.turn === 'seller' ? chip('seller replied', 'var(--success)') : '';
+    const groupHtml = (g) => {
+        const open = MSGV.open === g.orderNumber;
+        const l = g.latest.last;
+        const preview = l ? `${l.direction === 'in' ? esc(l.sender) : 'You'}: ${esc(String(l.body || '').replace(/\s+/g, ' ').slice(0, 160))}` : '';
         return `
-        <div class="msg-conv" data-key="${esc(key)}" data-order="${esc(c.orderNumber)}" style="border:1px solid ${c.unseen ? 'var(--accent)' : 'var(--border)'}; border-radius:8px; padding:8px 12px; margin-bottom:8px;">
+        <div class="msg-conv" data-order="${esc(g.orderNumber)}" style="border:1px solid ${g.unseen ? 'var(--accent)' : 'var(--border)'}; border-radius:8px; padding:8px 12px; margin-bottom:8px;">
             <div class="msg-head" style="cursor:pointer;">
                 <div style="display:flex; gap:10px; align-items:baseline; flex-wrap:wrap;">
-                    <strong>${esc(c.o?.seller || c.t.seller || '')}</strong>
-                    <span style="font-size:12px;">${esc(c.t.subject || 'Message')}</span>${status}
-                    <span style="margin-left:auto; font-size:12px; color:var(--text-secondary);">${esc(fmtDate(c.date))} · ${c.msgs.length} message${c.msgs.length === 1 ? '' : 's'}</span>
+                    <strong>${esc(g.o?.seller || g.latest.t.seller || '')}</strong>
+                    <span style="font-size:12px; color:var(--text-secondary);">Order ${esc(g.orderNumber)}</span>
+                    ${g.unseen ? chip(`${g.unseen} new`, 'var(--accent)') : ''}
+                    <span style="margin-left:auto; font-size:12px; color:var(--text-secondary);">${esc(fmtDate(g.date))} · ${g.convs.length} conversation${g.convs.length === 1 ? '' : 's'} · ${g.msgCount} message${g.msgCount === 1 ? '' : 's'}</span>
                 </div>
-                <div style="font-size:11px; color:var(--text-secondary);">Order ${esc(c.orderNumber)}${c.o ? ` · ordered ${esc(fmtDate(c.o.ordered_on))} · ${esc(STATUS_LABEL[c.o.status] || c.o.status)}${c.o.received_at ? ', received' : ''}` : ''}</div>
-                ${open ? '' : `<div style="font-size:12px; margin-top:3px; ${c.unseen ? 'font-weight:600;' : ''}">${preview}</div>`}
+                <div style="font-size:11px; color:var(--text-secondary);">${g.o ? `ordered ${esc(fmtDate(g.o.ordered_on))} · ${esc(STATUS_LABEL[g.o.status] || g.o.status)}${g.o.received_at ? ', received' : ''} · ` : ''}${g.convs.map(c => esc(c.t.subject || 'Message')).join(' · ')}</div>
+                ${open ? '' : `<div style="font-size:12px; margin-top:3px; ${g.unseen ? 'font-weight:600;' : ''}">${preview}</div>`}
             </div>
             ${open ? `
                 <div style="margin-top:6px;">
-                    ${c.msgs.map(m => `
-                        <div style="margin-top:5px; padding-left:8px; border-left:3px solid ${m.direction === 'in' ? 'var(--accent)' : 'var(--border)'};">
-                            <div style="font-size:11px; color:var(--text-secondary);">${esc(m.sender)} · ${esc(fmtDate(m.sent_on))}${m.direction === 'in' && !m.seen_at ? ' · <span style="color:var(--accent); font-weight:600;">new</span>' : ''}</div>
-                            <div style="font-size:12px; white-space:pre-wrap;">${esc(m.body)}</div>
+                    ${g.convs.map(c => `
+                        <div style="border:1px solid var(--border); border-radius:6px; padding:6px 10px; margin-top:6px;">
+                            <div style="font-size:12px;"><strong>${esc(c.t.subject || 'Message')}</strong>${convStatus(c)}
+                                <span style="color:var(--text-secondary);"> · ${c.msgs.length} message${c.msgs.length === 1 ? '' : 's'} · last ${esc(fmtDate(c.date))}</span></div>
+                            ${c.msgs.length ? c.msgs.map(m => `
+                                <div style="margin-top:5px; padding-left:8px; border-left:3px solid ${m.direction === 'in' ? 'var(--accent)' : 'var(--border)'};">
+                                    <div style="font-size:11px; color:var(--text-secondary);">${esc(m.sender)} · ${esc(fmtDate(m.sent_on))}${m.direction === 'in' && !m.seen_at ? ' · <span style="color:var(--accent); font-weight:600;">new</span>' : ''}</div>
+                                    <div style="font-size:12px; white-space:pre-wrap;">${esc(m.body)}</div>
+                                </div>`).join('') : '<div style="font-size:11px; color:var(--text-secondary); margin-top:3px;">The messages of this conversation are not saved yet (only seen on the Messages list page).</div>'}
                         </div>`).join('')}
                     <div style="display:flex; gap:8px; margin-top:8px;">
-                        <button class="btn btn-primary msg-reply" data-order="${esc(c.orderNumber)}" style="font-size:12px;">Reply / message seller</button>
-                        <button class="btn msg-goto" data-order="${esc(c.orderNumber)}" style="font-size:12px;">Open the order</button>
+                        <button class="btn btn-primary msg-reply" data-order="${esc(g.orderNumber)}" style="font-size:12px;">Reply / message seller</button>
+                        <button class="btn msg-goto" data-order="${esc(g.orderNumber)}" style="font-size:12px;">Open the order</button>
                     </div>
                 </div>` : ''}
         </div>`;
@@ -418,15 +439,15 @@ function drawMessagesTab(container, wrap) {
         </div>`;
     wrap.innerHTML = `
         <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
-            ${SUBS.map(([k, l]) => `<button class="btn msg-sub" data-s="${k}" style="font-size:12px; ${MSGV.sub === k ? 'background:var(--accent); color:#fff;' : ''}">${l} (${counts[k]})</button>`).join('')}
+            ${SUBS.map(([k, lab]) => `<button class="btn msg-sub" data-s="${k}" style="font-size:12px; ${MSGV.sub === k ? 'background:var(--accent); color:#fff;' : ''}">${lab} (${counts[k]})</button>`).join('')}
         </div>
         ${MSGV.sub === 'outgoing'
             ? (pend.length ? pend.map(outHtml).join('') : '<p style="color:var(--text-secondary);">Nothing on its way: every message you approved has gone out.</p>')
-            : (shown.length ? shown.map(convHtml).join('') : '<p style="color:var(--text-secondary);">No conversations here.</p>')}`;
+            : (shown.length ? shown.map(groupHtml).join('') : '<p style="color:var(--text-secondary);">No conversations here.</p>')}`;
     wrap.querySelectorAll('.msg-sub').forEach(b => b.addEventListener('click', () => { MSGV.sub = b.dataset.s; MSGV.open = null; drawMessagesTab(container, wrap); }));
     wrap.querySelectorAll('.msg-head').forEach(h => h.addEventListener('click', async () => {
         const box = h.closest('.msg-conv');
-        MSGV.open = MSGV.open === box.dataset.key ? null : box.dataset.key;
+        MSGV.open = MSGV.open === box.dataset.order ? null : box.dataset.order;
         if (MSGV.open) await markSeen(container, box.dataset.order);
         drawMessagesTab(container, wrap);
         const b = container.querySelector('.inc-filter[data-f="messages"]');
