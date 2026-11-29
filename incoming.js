@@ -161,9 +161,59 @@ export async function renderIncoming(container) {
 
 const isOpen = (o) => !o.received_at && o.status !== 'cancelled';
 
+// ── Last activity: the most recent dated thing on the order ─────────────────
+// seller/your messages, the carrier's latest scan or delivery, a TCGplayer status change seen on the order pages,
+// a message you sent through Grok, or when you marked it received. Falls back to the order date.
+const MON = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
+function carrierEventDate(o) {
+    if (o.carrier_delivered_on) return o.carrier_delivered_on;
+    const m = String(o.carrier_summary || '').match(/^([A-Z][a-z]{2})\w*\s+(\d{1,2})\b/);
+    if (!m || MON[m[1]] === undefined) return null;
+    const now = new Date();
+    let d = new Date(now.getFullYear(), MON[m[1]], +m[2]);
+    if (d - now > 7 * 86400000) d = new Date(now.getFullYear() - 1, MON[m[1]], +m[2]);   // "Dec 30" seen in January
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+const day = (v) => (v ? String(v).slice(0, 10) : null);
+function lastActivity(o) {
+    const c = [];
+    const add = (date, what) => { if (date) c.push([day(date), what]); };
+    for (const t of state.threads.get(o.order_number) || []) {
+        const msgs = state.messages.get(t.thread_id) || [];
+        const last = msgs[msgs.length - 1];
+        if (last) add(last.sent_on, last.direction === 'in' ? 'seller message' : 'your message');
+        else add(t.last_date, 'message');
+    }
+    for (const m of state.outbox.get(o.order_number) || []) add(m.sent_at, 'you sent a message');
+    add(carrierEventDate(o), o.carrier_delivered_on ? 'delivered' : 'carrier scan');
+    add(o.last_changed_at, 'status change');
+    add(o.received_at, 'marked received');
+    if (!c.length) return { date: day(o.ordered_on), what: 'ordered' };
+    c.sort((a, b) => b[0].localeCompare(a[0]));
+    return { date: c[0][0], what: c[0][1] };
+}
+const expectedOn = (o) => o.carrier_delivered_on || o.carrier_est_delivery || o.est_delivery || null;
+
+// sort: survives leaving the page (module state resets on navigation)
+const SORT = (window.__cbmIncSort ||= { key: 'ordered', asc: false });
+const SORT_KEYS = {
+    ordered: (o) => day(o.ordered_on) || '',
+    activity: (o) => lastActivity(o).date || '',
+    seller: (o) => String(o.seller || '').toLowerCase(),
+    expected: (o) => expectedOn(o) || '9999-12-31',
+};
+function sortRows(rows) {
+    const f = SORT_KEYS[SORT.key] || SORT_KEYS.ordered;
+    const dir = SORT.asc ? 1 : -1;
+    return rows.map(o => [f(o), o]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0) * dir
+        || String(b[1].ordered_on).localeCompare(String(a[1].ordered_on))).map(x => x[1]);
+}
+const sortTh = (key, label, align = 'left') =>
+    `<th class="inc-sort" data-k="${key}" style="text-align:${align}; cursor:pointer; user-select:none;" title="Sort by ${label}">${label}${SORT.key === key ? (SORT.asc ? ' ▲' : ' ▼') : ''}</th>`;
+
 function visible() {
     const q = state.seller.trim().toLowerCase();
-    return state.orders.filter(o => {
+    return sortRows(state.orders.filter(o => {
         if (q && !`${o.seller} ${o.order_number} ${o.tracking_number || ''}`.toLowerCase().includes(q)) return false;
         switch (state.filter) {
             case 'open': return isOpen(o);
@@ -174,7 +224,7 @@ function visible() {
             case 'received': return !!o.received_at && o.status !== 'cancelled';
         }
         return true;
-    });
+    }));
 }
 
 // Everything above the filter tabs: "last pulled" strip, totals, "Needs a look" box.
@@ -326,13 +376,19 @@ function drawTable(container) {
     wrap.innerHTML = `
         <table style="width:100%; border-collapse:collapse;">
             <thead><tr>
-                <th style="text-align:left;">Ordered</th><th style="text-align:left;">Seller</th><th style="text-align:left;">Status</th>
-                <th style="text-align:left;">Estimated delivery</th><th style="text-align:right;">Cards</th>
+                ${sortTh('ordered', 'Ordered')}${sortTh('activity', 'Last activity')}${sortTh('seller', 'Seller')}<th style="text-align:left;">Status</th>
+                ${sortTh('expected', 'Estimated delivery')}<th style="text-align:right;">Cards</th>
                 <th style="text-align:right;">Total</th><th></th>
             </tr></thead>
             <tbody>${rows.map(rowHtml).join('')}</tbody>
         </table>`;
     wireRows(container, wrap);
+    wrap.querySelectorAll('.inc-sort').forEach(th => th.addEventListener('click', () => {
+        const k = th.dataset.k;
+        if (SORT.key === k) SORT.asc = !SORT.asc;
+        else { SORT.key = k; SORT.asc = (k === 'seller' || k === 'expected'); }   // dates newest first, names A-Z, soonest delivery first
+        drawTable(container);
+    }));
     if (state.openOrder) showLines(container, state.openOrder);
 }
 
@@ -372,6 +428,7 @@ function rowHtml(o) {
     return `
         <tr class="inc-row" data-order="${esc(o.order_number)}" style="cursor:pointer;">
             <td style="padding:8px 6px;">${esc(fmtDate(o.ordered_on))}</td>
+            ${(() => { const a = lastActivity(o); return `<td style="padding:8px 6px; white-space:nowrap;">${esc(fmtDate(a.date))}<div style="font-size:11px; color:var(--text-secondary);">${esc(a.what)}</div></td>`; })()}
             <td style="padding:8px 6px;">
                 <div style="font-weight:500;">${esc(o.seller)}</div>
                 <div style="font-size:11px; color:var(--text-secondary);">${esc(o.order_number)}</div>
@@ -404,7 +461,7 @@ function rowHtml(o) {
             </td>
             <td style="padding:8px 6px; text-align:right;">${action}</td>
         </tr>
-        ${open ? `<tr id="inc-detail-${esc(o.order_number)}"><td colspan="7" style="padding:0 6px 10px 30px;"><p style="color:var(--text-secondary); font-size:12px;">Loading cards...</p></td></tr>` : ''}`;
+        ${open ? `<tr id="inc-detail-${esc(o.order_number)}"><td colspan="8" style="padding:0 6px 10px 30px;"><p style="color:var(--text-secondary); font-size:12px;">Loading cards...</p></td></tr>` : ''}`;
 }
 
 async function showLines(container, orderNumber) {
