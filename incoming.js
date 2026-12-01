@@ -28,7 +28,7 @@ const ALERT_TEXT = {
 };
 const FILTERS = [
     ['open', 'On order'], ['messages', 'Messages'], ['followups', 'Follow-ups'], ['rate', 'Rate sellers'], ['alerts', 'Needs a look'], ['cancelled', 'Cancelled'],
-    ['refunds', 'Refunds'], ['received', 'Received'],
+    ['received', 'Received'],
 ];
 
 const REASON_LABEL = {
@@ -242,7 +242,6 @@ function visible() {
             case 'messages': return msgMatch(o, MSGV.sub);
             case 'alerts': return isOpen(o) && state.alerts.has(o.order_number);
             case 'cancelled': return o.status === 'cancelled';
-            case 'refunds': return Number(o.refund_total) > 0;
             case 'received': return !!o.received_at && o.status !== 'cancelled';
         }
         return true;
@@ -257,7 +256,6 @@ function derived() {
         messages: [...state.threads.entries()].filter(([, ts]) => ts.some(t => (state.messages.get(t.thread_id) || []).some(m => m.direction === 'in' && !m.seen_at))).length,
         open: open.length, followups: state.orders.filter(o => state.followups.has(o.order_number)).length, rate: state.rateCount, alerts: flagged.length,
         cancelled: state.orders.filter(o => o.status === 'cancelled').length,
-        refunds: state.orders.filter(o => Number(o.refund_total) > 0).length,
         received: state.orders.filter(o => o.received_at && o.status !== 'cancelled').length,
     };
     return { open, flagged, counts };

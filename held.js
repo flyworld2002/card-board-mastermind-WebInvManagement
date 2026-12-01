@@ -303,10 +303,7 @@ function refundsHtml() {
                         <option value="order">The whole order (cost review)</option>
                         <option value="none">No action needed</option>
                     </select>
-                    <select class="held-r-target" style="max-width:280px;">
-                        ${heldHere.map(c => `<option value="${esc(c.id)}" data-k="held">${esc(c.card_name)} (${esc(c.status)})</option>`).join('')}
-                        ${lines.map(l => `<option value="${esc(l.id)}" data-k="short" style="display:none;">${esc(l.card_name)} x${l.quantity}</option>`).join('')}
-                    </select>
+                    <select class="held-r-target" style="max-width:320px;"></select>
                     <input type="number" class="held-r-amt" step="0.01" min="0.01" value="${Number(r.remaining).toFixed(2)}" style="width:80px;" />
                     <button class="btn btn-primary held-r-go">Assign</button>
                 </div>
@@ -388,9 +385,18 @@ function wire(container) {
         const syncTargets = () => {
             const k = kindSel.value;
             target.style.display = (k === 'held' || k === 'short') ? '' : 'none';
-            [...target.options].forEach(op => { op.style.display = op.dataset.k === k ? '' : 'none'; if (op.dataset.k === k && !target.value) op.selected = true; });
-            const first = [...target.options].find(op => op.dataset.k === k);
-            if (first) target.value = first.value;
+            if (k === 'held') {
+                target.innerHTML = state.cards.filter(c => c.order_number === order)
+                    .map(c => `<option value="${esc(c.id)}">${esc(c.card_name)} (${esc(c.status)})</option>`).join('');
+            } else if (k === 'short') {
+                // cards marked missing (not settled yet) first and pre-selected; the rest of the order after a separator
+                const missing = new Map(state.short.filter(w => w.order_number === order && w.is_open).map(w => [w.line_id, w]));
+                const lines = state.lines.get(order) || [];
+                const miss = lines.filter(l => missing.has(l.id)), rest = lines.filter(l => !missing.has(l.id));
+                target.innerHTML = miss.map(l => `<option value="${esc(l.id)}">${esc(l.card_name)} x${l.quantity} · ${missing.get(l.id).qty} missing</option>`).join('')
+                    + (miss.length && rest.length ? '<option disabled>── other cards on the order ──</option>' : '')
+                    + rest.map(l => `<option value="${esc(l.id)}">${esc(l.card_name)} x${l.quantity}</option>`).join('');
+            } else target.innerHTML = '';
         };
         kindSel.addEventListener('change', syncTargets);
         syncTargets();
@@ -399,6 +405,7 @@ function wire(container) {
             const args = { p_order: order, p_refund_id: Number(el.dataset.refund), p_kind: k, p_amount: Number(el.querySelector('.held-r-amt').value) };
             if (k === 'held') args.p_held_id = target.value;
             if (k === 'short') args.p_line_id = target.value;
+            if ((k === 'held' || k === 'short') && !target.value) { alert('Pick the card this refund was for.'); return; }
             const { error } = await supabase.rpc('tcg_allocate_refund', args);
             if (error) { alert(error.message); return; }
             await reload(container, 'Refund assigned.');
