@@ -325,7 +325,7 @@ function wireTop(container) {
 // or the carrier delivers it. Reopen (on the Done tab) puts it back at once.
 const TODO = [
     ['new_msg', 'New message'], ['delivered', 'Delivered, not received'], ['waiting', 'Waiting on seller 3+ days'],
-    ['shipping', 'Shipping problem'], ['problem', 'Held / missing cards'], ['unmatched', 'Card not matched'],
+    ['shipping', 'Shipping problem'], ['problem', 'Held / missing cards'],
     ['going', 'Message going out'], ['flagged', 'Flagged by you'], ['cancelled', 'Cancelled'],
 ];
 const TODO_LABEL = Object.fromEntries(TODO);
@@ -361,7 +361,6 @@ function todoReasons(o) {
     if (open && (state.alerts.get(n) || []).some(a => a.alert_type !== 'carrier_delivered')) out.push('shipping');
     const fr = state.followups.get(n) || [];
     if (fr.includes('held') || fr.includes('short')) out.push('problem');
-    if (o.status !== 'cancelled' && state.unmatched?.get(n)) out.push('unmatched');
     if ((state.outbox.get(n) || []).some(m => ['approved', 'exported', 'failed', 'unknown'].includes(m.status))) out.push('going');
     if (mf?.manual && !mf.resolved_at) out.push('flagged');
     if (o.status === 'cancelled') out.push('cancelled');                             // you rate the seller (if TCGplayer allows) and click Done
@@ -428,6 +427,11 @@ function wireRows(container, root) {
     }));
     root.querySelectorAll('.inc-row-resolve').forEach(b => b.addEventListener('click', () => setFollowUp(container, b.dataset.order, false)));
     root.querySelectorAll('.inc-row-reopen').forEach(b => b.addEventListener('click', () => reopenOrder(container, b.dataset.order)));
+    root.querySelectorAll('.todo-unmatched').forEach(b => b.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const m = await matchModule();
+        await m.renderMatchFixer(container, () => renderIncoming(container));
+    }));
     root.querySelectorAll('.inc-stage').forEach(b => b.addEventListener('click', () => openInStaging(container, b)));
     root.querySelectorAll('.inc-recv').forEach(b => b.addEventListener('click', () => setReceived(container, b.dataset.order, true)));
     root.querySelectorAll('.inc-undo').forEach(b => b.addEventListener('click', () => setReceived(container, b.dataset.order, false)));
@@ -446,11 +450,6 @@ function drawTable(container) {
             e.stopPropagation();
             const m = await import(`./rate-sellers.js?v=${Date.now()}`);
             await m.openRateModal(b.dataset.order, async () => { await load(); draw(container); });
-        }));
-        wrap.querySelectorAll('.todo-unmatched').forEach(b => b.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            const m = await matchModule();
-            await m.renderMatchFixer(container, () => renderIncoming(container));
         }));
     };
     if (!rows.length) { wrap.innerHTML = subs + `<p style="color:var(--text-secondary)">${state.filter === 'todo' && !searching ? 'Nothing to do right now.' : 'Nothing here.'}</p>`; wireSubs(); return; }
@@ -515,11 +514,10 @@ function rowHtml(o) {
                 <div style="font-weight:500;">${esc(o.seller)}</div>
                 <div style="font-size:11px; color:var(--text-secondary);">${esc(o.order_number)}</div>
                 ${msgHtml(o)}
+                ${isOpen(o) && state.unmatched?.get(o.order_number) ? `<div style="margin-top:3px;"><span class="todo-unmatched" style="font-size:10px; padding:1px 7px; border-radius:9px; border:1px solid var(--border); color:var(--text-secondary); cursor:pointer;" title="Open Fix card matches (this does not change where the order is listed)">card not matched (${state.unmatched.get(o.order_number)})</span></div>` : ''}
                 ${(() => { const why = todoReasons(o); if (!why.length) return '';
                     return `<div style="margin-top:3px;">${why.map(w => w === 'cancelled'
                         ? `<span class="todo-rate" data-order="${esc(o.order_number)}" style="font-size:10px; padding:1px 7px; margin-right:3px; border-radius:9px; border:1px solid var(--warning); color:var(--warning); cursor:pointer;" title="Rate this seller (good or bad)">${esc(TODO_LABEL[w])}</span>`
-                        : w === 'unmatched'
-                        ? `<span class="todo-unmatched" style="font-size:10px; padding:1px 7px; margin-right:3px; border-radius:9px; border:1px solid var(--warning); color:var(--warning); cursor:pointer;" title="Open Fix card matches">${esc(TODO_LABEL[w])} (${state.unmatched.get(o.order_number)})</span>`
                         : `<span style="font-size:10px; padding:1px 7px; margin-right:3px; border-radius:9px; border:1px solid ${w === 'new_msg' ? 'var(--accent)' : 'var(--warning)'}; color:${w === 'new_msg' ? 'var(--accent)' : 'var(--warning)'};">${esc(TODO_LABEL[w])}</span>`).join('')}
                         <button class="btn inc-row-resolve" data-order="${esc(o.order_number)}" style="font-size:10px; padding:0 8px; margin-left:4px;" title="Nothing more to do: move it to Done. It comes back if the seller writes or it gets delivered.">Done</button></div>`; })()}
                 ${!todoReasons(o).length && markedDone(o) ? `<div style="margin-top:3px; font-size:11px; color:var(--text-secondary);">marked done ${esc(fmtDate(String(state.manualFollow.get(o.order_number).resolved_at).slice(0, 10)))}
