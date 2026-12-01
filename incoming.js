@@ -66,7 +66,7 @@ async function loadMessages() {
         fetchAll(() => supabase.from('v_tcg_followups').select('*').order('order_number')),
         fetchAll(() => supabase.from('tcg_followups').select('*').order('order_number')),
         fetchAll(() => supabase.from('tcg_msg_threads').select('*').order('last_date', { ascending: false }).order('thread_id')),
-        fetchAll(() => supabase.from('tcg_msg_messages').select('id, thread_id, order_number, position, sender, sent_on, body, direction, seen_at')
+        fetchAll(() => supabase.from('tcg_msg_messages').select('id, thread_id, order_number, position, sender, sent_on, body, direction, seen_at, first_seen_at')
             .order('thread_id').order('position')),
         fetchAll(() => supabase.from('tcg_msg_outbox').select('*').order('created_at', { ascending: false })),
     ]);
@@ -251,7 +251,7 @@ function visible() {
     }));
 }
 
-// Everything above the filter tabs: "last pulled" strip, totals, "Needs a look" box.
+// Tab counts (To do / On the way / Done) and the totals above the tabs.
 function derived() {
     const open = state.orders.filter(isOpen);
     const flagged = open.filter(o => state.alerts.has(o.order_number));
@@ -329,14 +329,18 @@ const TODO = [
     ['going', 'Message going out'], ['flagged', 'Flagged by you'], ['cancelled', 'Cancelled'],
 ];
 const TODO_LABEL = Object.fromEntries(TODO);
-// You clicked Done (tcg_followups.resolved_at) and nothing new happened since: no seller message and no delivery after that day.
+// You clicked Done (tcg_followups.resolved_at) and nothing new happened since: no seller message and no delivery after it.
+// Messages and deliveries only carry a date, so "after" also counts one the app first saw after you clicked Done
+// (a reply later the same day brings the order back).
 function markedDone(o) {
     const mf = state.manualFollow.get(o.order_number);
     if (!mf?.resolved_at) return false;
-    const day = String(mf.resolved_at).slice(0, 10);
+    const at = new Date(mf.resolved_at), day = String(mf.resolved_at).slice(0, 10);
     for (const t of state.threads.get(o.order_number) || [])
-        for (const m of state.messages.get(t.thread_id) || []) if (m.direction === 'in' && String(m.sent_on) > day) return false;
-    if (o.carrier_delivered_on && String(o.carrier_delivered_on) > day && !o.received_at) return false;
+        for (const m of state.messages.get(t.thread_id) || [])
+            if (m.direction === 'in' && (String(m.sent_on) > day || (m.first_seen_at && new Date(m.first_seen_at) > at))) return false;
+    if (o.carrier_delivered_on && !o.received_at && (String(o.carrier_delivered_on) > day
+        || (String(o.carrier_delivered_on) === day && o.carrier_checked_at && new Date(o.carrier_checked_at) > at))) return false;
     return true;
 }
 const TV = (window.__cbmIncTodo ||= { sub: 'all' });
@@ -426,7 +430,8 @@ function wireRows(container, root) {
         if (e.key === 'Escape') { state.editTrack = null; drawTable(container); }
     }));
     root.querySelectorAll('.inc-row-resolve').forEach(b => b.addEventListener('click', () => setFollowUp(container, b.dataset.order, false)));
-    root.querySelectorAll('.inc-row-reopen').forEach(b => b.addEventListener('click', () => reopenOrder(container, b.dataset.order)));
+    root.querySelectorAll('.inc-row-reopen').forEach(b => b.addEventListener('click', () => setFollowUp(container, b.dataset.order, true)));
+    root.querySelectorAll('.inc-row-flag').forEach(b => b.addEventListener('click', () => setFollowUp(container, b.dataset.order, true)));
     root.querySelectorAll('.todo-unmatched').forEach(b => b.addEventListener('click', async (e) => {
         e.stopPropagation();
         const m = await matchModule();
@@ -503,8 +508,17 @@ function rowHtml(o) {
                 : o.received_by === 'staging'
                     ? `<button class="btn inc-stage" data-order="${esc(o.order_number)}" style="font-size:12px;">Staging Review</button>`
                     : `<span style="font-size:11px; color:var(--text-secondary);">in system</span>`)
-            : `<button class="btn btn-primary inc-stage" data-order="${esc(o.order_number)}" style="font-size:12px;">Open in Staging Review</button>
-               <button class="btn inc-recv" data-order="${esc(o.order_number)}" style="font-size:12px;">Mark received</button>`;
+            : `<button class="btn btn-primary inc-stage" data-order="${esc(o.order_number)}" style="font-size:12px;">Open in Staging Review</button>`;
+    // the workflow button, in the place "Mark received" used to have:
+    //   To do -> Done   ·   On the way -> Move to To do   ·   Done (marked by you) -> Reopen
+    const why = todoReasons(o);
+    const flow = why.length
+        ? `<button class="btn inc-row-resolve" data-order="${esc(o.order_number)}" style="font-size:12px;" title="Nothing more to do: move it to Done. It comes back if the seller writes or it gets delivered.">Done</button>`
+        : markedDone(o)
+            ? `<button class="btn inc-row-reopen" data-order="${esc(o.order_number)}" style="font-size:12px;" title="Put it back on To do (tagged Flagged by you)">Reopen</button>`
+            : isOpen(o)
+                ? `<button class="btn inc-row-flag" data-order="${esc(o.order_number)}" style="font-size:12px;" title="Put this order on To do (tagged Flagged by you)">Move to To do</button>`
+                : '';
     const open = state.openOrder === o.order_number;
     return `
         <tr class="inc-row" data-order="${esc(o.order_number)}" style="cursor:pointer;">
@@ -519,9 +533,8 @@ function rowHtml(o) {
                     return `<div style="margin-top:3px;">${why.map(w => w === 'cancelled'
                         ? `<span class="todo-rate" data-order="${esc(o.order_number)}" style="font-size:10px; padding:1px 7px; margin-right:3px; border-radius:9px; border:1px solid var(--warning); color:var(--warning); cursor:pointer;" title="Rate this seller (good or bad)">${esc(TODO_LABEL[w])}</span>`
                         : `<span style="font-size:10px; padding:1px 7px; margin-right:3px; border-radius:9px; border:1px solid ${w === 'new_msg' ? 'var(--accent)' : 'var(--warning)'}; color:${w === 'new_msg' ? 'var(--accent)' : 'var(--warning)'};">${esc(TODO_LABEL[w])}</span>`).join('')}
-                        <button class="btn inc-row-resolve" data-order="${esc(o.order_number)}" style="font-size:10px; padding:0 8px; margin-left:4px;" title="Nothing more to do: move it to Done. It comes back if the seller writes or it gets delivered.">Done</button></div>`; })()}
-                ${!todoReasons(o).length && markedDone(o) ? `<div style="margin-top:3px; font-size:11px; color:var(--text-secondary);">marked done ${esc(fmtDate(String(state.manualFollow.get(o.order_number).resolved_at).slice(0, 10)))}
-                    <button class="btn inc-row-reopen" data-order="${esc(o.order_number)}" style="font-size:10px; padding:0 8px; margin-left:4px;" title="Put it back on To do">Reopen</button></div>` : ''}
+                        </div>`; })()}
+                ${!todoReasons(o).length && markedDone(o) ? `<div style="margin-top:3px; font-size:11px; color:var(--text-secondary);">marked done ${esc(fmtDate(String(state.manualFollow.get(o.order_number).resolved_at).slice(0, 10)))}</div>` : ''}
             </td>
             <td style="padding:8px 6px;">
                 <div>${esc(STATUS_LABEL[o.status])}</div>
@@ -545,7 +558,7 @@ function rowHtml(o) {
                 ${money(o.total)}
                 ${Number(o.refund_total) > 0 ? `<div style="font-size:11px; color:var(--warning);">refunded ${money(o.refund_total)}</div>` : ''}
             </td>
-            <td style="padding:8px 6px; text-align:right;">${action}</td>
+            <td style="padding:8px 6px; text-align:right; white-space:nowrap;">${action} ${flow}</td>
         </tr>
         ${open ? `<tr id="inc-detail-${esc(o.order_number)}"><td colspan="8" style="padding:0 6px 10px 30px;"><p style="color:var(--text-secondary); font-size:12px;">Loading cards...</p></td></tr>` : ''}`;
 }
@@ -598,7 +611,7 @@ async function showLines(container, orderNumber) {
         const m = await import(`./rate-sellers.js?v=${Date.now()}`);
         await m.openRateModal(orderNumber, async () => {
             try { state.rateCount = await m.countRateCandidates(); } catch { /* keep */ }
-            const b = container.querySelector('.inc-filter[data-f="rate"]'); if (b) b.textContent = `Rate sellers (${state.rateCount})`;
+            const b = container.querySelector('#inc-rate-sellers'); if (b) b.textContent = `Rate sellers (${state.rateCount})`;
         });
     });
     import(`./order-photos.js?v=${Date.now()}`).then(m => m.renderOrderPhotos(cell.querySelector('.inc-photos'), orderNumber)).catch(() => {});
@@ -710,7 +723,7 @@ async function markSeen(container, orderNumber) {
     window.__cbmRefreshIncomingBadge?.();
 }
 
-// "Follow up" puts the order on the Follow-ups list by hand; "Resolved" takes it off until a seller message arrives.
+// Done = resolved_at now (the order leaves To do until something new happens); Move to To do / Reopen = manual flag.
 async function reopenOrder(container, orderNumber) {
     const { error } = await supabase.from('tcg_followups').upsert(
         { order_number: orderNumber, manual: false, resolved_at: null, updated_at: new Date().toISOString() }, { onConflict: 'order_number' });
