@@ -256,7 +256,7 @@ function visible() {
         const why = todoReasons(o);
         switch (state.filter) {
             case 'todo': return why.length > 0 && (TV.sub === 'all' || why.includes(TV.sub));
-            case 'onway': return isOpen(o) && !why.length && !markedDone(o);
+            case 'onway': return isOpen(o) && !why.length && !markedDone(o) && (TV.onway !== 'late' || isLate(o));
             case 'done': return !why.length && (o.status === 'cancelled' || !!o.received_at || markedDone(o));
         }
         return true;
@@ -355,7 +355,10 @@ function markedDone(o) {
         || (String(o.carrier_delivered_on) === day && o.carrier_checked_at && new Date(o.carrier_checked_at) > at))) return false;
     return true;
 }
-const TV = (window.__cbmIncTodo ||= { sub: 'all' });
+const TV = (window.__cbmIncTodo ||= { sub: 'all', onway: 'all' });
+TV.onway ||= 'all';
+// past the estimated delivery date (carrier's date if known) and not delivered: shown as "Late", stays On the way
+const isLate = (o) => isOpen(o) && !o.carrier_delivered_on && (state.alerts.get(o.order_number) || []).some(a => a.alert_type === 'past_estimate');
 const daysAgo = (d) => Math.floor((Date.now() - new Date(String(d).slice(0, 10) + 'T12:00:00').getTime()) / 86400000);
 function todoReasons(o) {
     const n = o.order_number, out = [];
@@ -463,9 +466,14 @@ function drawTable(container) {
     const searching = !!state.seller.trim();
     const subs = searching ? `<div style="font-size:12px; color:var(--text-secondary); margin-bottom:8px;">Showing matches from every tab.</div>`
         : state.filter === 'todo' ? todoChipsHtml()
+        : state.filter === 'onway' ? (() => {
+            const all = state.orders.filter(o => isOpen(o) && !todoReasons(o).length && !markedDone(o));
+            return `<div style="display:flex; gap:6px; margin-bottom:10px;">${[['all', 'All', all.length], ['late', 'Late', all.filter(isLate).length]].map(([k, l, c]) =>
+                `<button class="btn onway-sub" data-s="${k}" style="font-size:12px; ${TV.onway === k ? 'background:var(--accent); color:#fff;' : ''}">${l} (${c})</button>`).join('')}</div>`; })()
         : '';
     const wireSubs = () => {
         wrap.querySelectorAll('.todo-sub').forEach(b => b.addEventListener('click', () => { TV.sub = b.dataset.s; drawTable(container); }));
+        wrap.querySelectorAll('.onway-sub').forEach(b => b.addEventListener('click', () => { TV.onway = b.dataset.s; drawTable(container); }));
         wrap.querySelectorAll('.todo-rate').forEach(b => b.addEventListener('click', async (e) => {
             e.stopPropagation();
             const m = await import(`./rate-sellers.js?v=${Date.now()}`);
@@ -543,6 +551,7 @@ function rowHtml(o) {
                 <div style="font-weight:500;">${esc(o.seller)}</div>
                 <div style="font-size:11px; color:var(--text-secondary);">${esc(o.order_number)}</div>
                 ${msgHtml(o)}
+                ${isLate(o) ? `<div style="margin-top:3px;"><span style="font-size:10px; padding:1px 7px; border-radius:9px; border:1px solid var(--warning); color:var(--warning);" title="Past the estimated delivery date">Late</span></div>` : ''}
                 ${isOpen(o) && state.unmatched?.get(o.order_number) ? `<div style="margin-top:3px;"><span class="todo-unmatched" style="font-size:10px; padding:1px 7px; border-radius:9px; border:1px solid var(--border); color:var(--text-secondary); cursor:pointer;" title="Open Fix card matches (this does not change where the order is listed)">card not matched (${state.unmatched.get(o.order_number)})</span></div>` : ''}
                 ${(() => { const why = todoReasons(o); if (!why.length) return '';
                     return `<div style="margin-top:3px;">${why.map(w => w === 'cancelled'
