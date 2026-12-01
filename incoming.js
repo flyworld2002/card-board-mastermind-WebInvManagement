@@ -153,6 +153,18 @@ function pullInfo() {
     return { pages, ok, warns };
 }
 
+// The sidebar badge shows the To do count. index.html asks for it on sign-in and after changes on other pages.
+export async function countTodo() {
+    await load();
+    return state.orders.filter(o => todoReasons(o).length).length;
+}
+function setIncomingBadge(n) {
+    const badge = document.getElementById('incoming-badge');
+    if (!badge) return;
+    badge.textContent = n;
+    badge.style.display = n > 0 ? 'inline-block' : 'none';
+}
+
 export async function renderIncoming(container) {
     container.innerHTML = '<h2 style="margin:0 0 4px;">Incoming orders</h2><p>Loading...</p>';
     try { await load(); } catch (e) {
@@ -380,6 +392,7 @@ function todoChipsHtml() {
 
 function draw(container) {
     const { counts } = derived();
+    setIncomingBadge(counts.todo);
 
     container.innerHTML = `
         <div style="display:flex; align-items:center; gap:12px; margin:14px 0 4px;">
@@ -720,7 +733,7 @@ async function markSeen(container, orderNumber) {
     const { error } = await supabase.from('tcg_msg_messages').update({ seen_at: now }).in('id', unseen.map(m => m.id));
     if (error) return;
     unseen.forEach(m => { m.seen_at = now; });
-    window.__cbmRefreshIncomingBadge?.();
+    setIncomingBadge(derived().counts.todo);
 }
 
 // Done = resolved_at now (the order leaves To do until something new happens); Move to To do / Reopen = manual flag.
@@ -753,7 +766,7 @@ Its ${o.quantity ?? ''} cards are added to staging and the order is marked recei
     const { data, error } = await supabase.rpc('stage_tcg_order', { p_order: o.order_number });
     if (error) { btn.disabled = false; alert(`Could not stage this order: ${error.message}`); return; }
     window.__cbmStagingPreset = { import_batch: data.batch_id };
-    window.__cbmRefreshIncomingBadge?.();
+    setIncomingBadge(derived().counts.todo);
     location.hash = '#staging';
 }
 
@@ -892,13 +905,14 @@ async function softRefresh(container) {
         const top = container.querySelector('#inc-top');
         if (top && !isEditing(top)) { top.innerHTML = topHtml(); wireTop(container); }
         const { counts } = derived();
+        setIncomingBadge(counts.todo);
         container.querySelectorAll('.inc-filter').forEach(b => {
             const f = FILTERS.find(x => x[0] === b.dataset.f);
             if (f) b.textContent = `${f[1]} (${counts[f[0]]})`;
         });
         const fix = container.querySelector('#inc-fix');
         if (fix) fix.textContent = `Fix card matches${state.toFix ? ` (${state.toFix} lines)` : ''}`;
-        window.__cbmRefreshIncomingBadge?.();
+        setIncomingBadge(derived().counts.todo);
         window.__cbmSyncLogChanges?.([...changed].map(n => { const o = state.orders.find(x => x.order_number === n); return o ? `${o.seller} (${n.slice(0, 8)})` : n; }));
         if (!changed.size) return;
 
@@ -935,6 +949,6 @@ async function setReceived(container, orderNumber, received) {
     const { error } = await supabase.from('tcg_orders').update(patch).eq('order_number', orderNumber);
     if (error) { alert(`Could not update: ${error.message}`); return; }
     Object.assign(state.orders.find(o => o.order_number === orderNumber), patch);
-    window.__cbmRefreshIncomingBadge?.();
+    setIncomingBadge(derived().counts.todo);
     draw(container);
 }
