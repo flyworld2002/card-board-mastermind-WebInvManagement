@@ -374,7 +374,9 @@ function todoReasons(o) {
     if (unseen) out.push('new_msg');
     if (open && o.carrier_delivered_on) out.push('delivered');
     if (waiting && !resolved) out.push('waiting');
-    if (open && (state.alerts.get(n) || []).some(a => a.alert_type !== 'carrier_delivered')) out.push('shipping');
+    // shipping problems that need you: not shipped after 7 days, or shipped without tracking after 14 days.
+    // Being past the estimated delivery date does not put an order here (it still shows on the row as a note).
+    if (open && (state.alerts.get(n) || []).some(a => a.alert_type === 'no_tracking_14d' || a.alert_type === 'not_confirmed_7d')) out.push('shipping');
     const fr = state.followups.get(n) || [];
     if (fr.includes('held') || fr.includes('short')) out.push('problem');
     if ((state.outbox.get(n) || []).some(m => ['approved', 'exported', 'failed', 'unknown'].includes(m.status))) out.push('going');
