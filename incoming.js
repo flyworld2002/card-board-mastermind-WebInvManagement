@@ -256,7 +256,7 @@ function visible() {
         const why = todoReasons(o);
         switch (state.filter) {
             case 'todo': return why.length > 0 && (TV.sub === 'all' || why.includes(TV.sub));
-            case 'onway': return isOpen(o) && !why.length && !markedDone(o) && (TV.onway !== 'late' || isLate(o));
+            case 'onway': return isOpen(o) && !why.length && !markedDone(o) && (TV.onway === 'late' ? isLate(o) : TV.onway === 'delivered' ? isDelivered(o) : true);
             case 'done': return !why.length && (o.status === 'cancelled' || !!o.received_at || markedDone(o));
         }
         return true;
@@ -336,7 +336,7 @@ function wireTop(container) {
 // or when you click Done. A Done order comes back only when something new happens after that: the seller writes,
 // or the carrier delivers it. Reopen (on the Done tab) puts it back at once.
 const TODO = [
-    ['new_msg', 'New message'], ['delivered', 'Delivered, not received'], ['waiting', 'Waiting on seller 3+ days'],
+    ['new_msg', 'New message'], ['waiting', 'Waiting on seller 3+ days'],
     ['shipping', 'Shipping problem'], ['problem', 'Held / missing cards'],
     ['going', 'Message going out'], ['flagged', 'Flagged by you'], ['cancelled', 'Cancelled'],
 ];
@@ -358,6 +358,7 @@ function markedDone(o) {
 const TV = (window.__cbmIncTodo ||= { sub: 'all', onway: 'all' });
 TV.onway ||= 'all';
 // past the estimated delivery date (carrier's date if known) and not delivered: shown as "Late", stays On the way
+const isDelivered = (o) => isOpen(o) && !!o.carrier_delivered_on;
 const isLate = (o) => isOpen(o) && !o.carrier_delivered_on && (state.alerts.get(o.order_number) || []).some(a => a.alert_type === 'past_estimate');
 const daysAgo = (d) => Math.floor((Date.now() - new Date(String(d).slice(0, 10) + 'T12:00:00').getTime()) / 86400000);
 function todoReasons(o) {
@@ -375,7 +376,6 @@ function todoReasons(o) {
     const resolved = resolvedDay && (!lastMsgDay || lastMsgDay <= resolvedDay);
     const open = isOpen(o);
     if (unseen) out.push('new_msg');
-    if (open && o.carrier_delivered_on) out.push('delivered');
     if (waiting && !resolved) out.push('waiting');
     // shipping problems that need you: not shipped after 7 days, or shipped without tracking after 14 days.
     // Being past the estimated delivery date does not put an order here (it still shows on the row as a note).
@@ -468,7 +468,7 @@ function drawTable(container) {
         : state.filter === 'todo' ? todoChipsHtml()
         : state.filter === 'onway' ? (() => {
             const all = state.orders.filter(o => isOpen(o) && !todoReasons(o).length && !markedDone(o));
-            return `<div style="display:flex; gap:6px; margin-bottom:10px;">${[['all', 'All', all.length], ['late', 'Late', all.filter(isLate).length]].map(([k, l, c]) =>
+            return `<div style="display:flex; gap:6px; margin-bottom:10px;">${[['all', 'All', all.length], ['delivered', 'Delivered', all.filter(isDelivered).length], ['late', 'Late', all.filter(isLate).length]].map(([k, l, c]) =>
                 `<button class="btn onway-sub" data-s="${k}" style="font-size:12px; ${TV.onway === k ? 'background:var(--accent); color:#fff;' : ''}">${l} (${c})</button>`).join('')}</div>`; })()
         : '';
     const wireSubs = () => {
@@ -551,6 +551,7 @@ function rowHtml(o) {
                 <div style="font-weight:500;">${esc(o.seller)}</div>
                 <div style="font-size:11px; color:var(--text-secondary);">${esc(o.order_number)}</div>
                 ${msgHtml(o)}
+                ${isDelivered(o) ? `<div style="margin-top:3px;"><span style="font-size:10px; padding:1px 7px; border-radius:9px; border:1px solid var(--success); color:var(--success);" title="The carrier delivered it; open it in Staging Review when you get to it">Delivered</span></div>` : ''}
                 ${isLate(o) ? `<div style="margin-top:3px;"><span style="font-size:10px; padding:1px 7px; border-radius:9px; border:1px solid var(--warning); color:var(--warning);" title="Past the estimated delivery date">Late</span></div>` : ''}
                 ${isOpen(o) && state.unmatched?.get(o.order_number) ? `<div style="margin-top:3px;"><span class="todo-unmatched" style="font-size:10px; padding:1px 7px; border-radius:9px; border:1px solid var(--border); color:var(--text-secondary); cursor:pointer;" title="Open Fix card matches (this does not change where the order is listed)">card not matched (${state.unmatched.get(o.order_number)})</span></div>` : ''}
                 ${(() => { const why = todoReasons(o); if (!why.length) return '';
