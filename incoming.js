@@ -335,7 +335,7 @@ const TODO_LABEL = Object.fromEntries(TODO);
 function markedDone(o) {
     const mf = state.manualFollow.get(o.order_number);
     if (!mf?.resolved_at) return false;
-    const at = new Date(mf.resolved_at), day = String(mf.resolved_at).slice(0, 10);
+    const at = new Date(mf.resolved_at), day = toKey(mf.resolved_at).slice(0, 10);   // your local date, not UTC
     for (const t of state.threads.get(o.order_number) || [])
         for (const m of state.messages.get(t.thread_id) || [])
             if (m.direction === 'in' && (String(m.sent_on) > day || (m.first_seen_at && new Date(m.first_seen_at) > at))) return false;
@@ -348,7 +348,7 @@ const daysAgo = (d) => Math.floor((Date.now() - new Date(String(d).slice(0, 10) 
 function todoReasons(o) {
     const n = o.order_number, out = [];
     const mf = state.manualFollow.get(n);
-    const resolvedDay = mf?.resolved_at ? String(mf.resolved_at).slice(0, 10) : null;
+    const resolvedDay = mf?.resolved_at ? toKey(mf.resolved_at).slice(0, 10) : null;
     let unseen = false, waiting = false, lastMsgDay = null;
     for (const t of state.threads.get(n) || []) {
         const ms = state.messages.get(t.thread_id) || [];
@@ -534,7 +534,7 @@ function rowHtml(o) {
                         ? `<span class="todo-rate" data-order="${esc(o.order_number)}" style="font-size:10px; padding:1px 7px; margin-right:3px; border-radius:9px; border:1px solid var(--warning); color:var(--warning); cursor:pointer;" title="Rate this seller (good or bad)">${esc(TODO_LABEL[w])}</span>`
                         : `<span style="font-size:10px; padding:1px 7px; margin-right:3px; border-radius:9px; border:1px solid ${w === 'new_msg' ? 'var(--accent)' : 'var(--warning)'}; color:${w === 'new_msg' ? 'var(--accent)' : 'var(--warning)'};">${esc(TODO_LABEL[w])}</span>`).join('')}
                         </div>`; })()}
-                ${!todoReasons(o).length && markedDone(o) ? `<div style="margin-top:3px; font-size:11px; color:var(--text-secondary);">marked done ${esc(fmtDate(String(state.manualFollow.get(o.order_number).resolved_at).slice(0, 10)))}</div>` : ''}
+                ${!todoReasons(o).length && markedDone(o) ? `<div style="margin-top:3px; font-size:11px; color:var(--text-secondary);">marked done ${esc(fmtActivity(toKey(state.manualFollow.get(o.order_number).resolved_at)))}</div>` : ''}
             </td>
             <td style="padding:8px 6px;">
                 <div>${esc(STATUS_LABEL[o.status])}</div>
