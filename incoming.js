@@ -26,17 +26,14 @@ const ALERT_TEXT = {
     past_estimate: (d) => `${d} day${d === 1 ? '' : 's'} past the estimated delivery date`,
     carrier_delivered: (d) => d === 0 ? 'Delivered today, not marked received yet' : `Delivered ${d} day${d === 1 ? '' : 's'} ago, not marked received yet`,
 };
-const FILTERS = [
-    ['open', 'On order'], ['messages', 'Messages'], ['followups', 'Follow-ups'], ['rate', 'Rate sellers'], ['alerts', 'Needs a look'], ['cancelled', 'Cancelled'],
-    ['received', 'Received'],
-];
+const FILTERS = [['todo', 'To do'], ['onway', 'On the way'], ['done', 'Done']];
 
 const REASON_LABEL = {
     on_order: 'on order', held: 'held cards', short: 'missing cards', refund: 'refund to review',
     active_thread: 'recent messages', awaiting_reply: 'waiting on seller', manual: 'manual',
 };
 
-const state = { rateCount: 0, outbox: new Map(), followups: new Map(), manualFollow: new Map(), threads: new Map(), messages: new Map(), toFix: 0, orders: [], alerts: new Map(), lines: new Map(), files: [], filter: 'open', openOrder: null, seller: '', editTrack: null, refreshing: false };
+const state = { rateCount: 0, outbox: new Map(), followups: new Map(), manualFollow: new Map(), threads: new Map(), messages: new Map(), toFix: 0, orders: [], alerts: new Map(), lines: new Map(), files: [], filter: 'todo', openOrder: null, seller: '', editTrack: null, refreshing: false };
 
 const fmtDate = (d) => d ? new Date(d + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '—';
 const money = (v) => v == null ? '—' : formatPrice(v);
@@ -125,6 +122,13 @@ async function load() {
     } catch { state.ratingsWaiting = []; }
     try { state.rateCount = await (await import(`./rate-sellers.js?v=${Date.now()}`)).countRateCandidates(); } catch { state.rateCount = 0; }
     try { state.toFix = await (await matchModule()).countLinesToFix(); } catch { state.toFix = 0; }
+    try {
+        const { data } = await supabase.from('tcg_order_lines').select('order_number').neq('match_status', 'matched').limit(5000);
+        state.unmatched = new Map();
+        const rc = await supabase.from('v_tcg_rate_candidates').select('order_number').limit(5000);
+        state.ratable = new Set((rc.data || []).map(x => x.order_number));
+        for (const l of data || []) state.unmatched.set(l.order_number, (state.unmatched.get(l.order_number) || 0) + 1);
+    } catch { state.unmatched = new Map(); }
     state.files = files.data || [];
     state.alerts = new Map();
     for (const a of alerts.data || []) {
@@ -235,14 +239,13 @@ const sortTh = (key, label, align = 'left') =>
 function visible() {
     const q = state.seller.trim().toLowerCase();
     return sortRows(state.orders.filter(o => {
-        if (q && !`${o.seller} ${o.order_number} ${o.tracking_number || ''}`.toLowerCase().includes(q)) return false;
+        // typing in the search box looks through every order, whatever tab you are on
+        if (q) return `${o.seller} ${o.order_number} ${o.tracking_number || ''}`.toLowerCase().includes(q);
+        const why = todoReasons(o);
         switch (state.filter) {
-            case 'open': return isOpen(o);
-            case 'followups': return state.followups.has(o.order_number);
-            case 'messages': return msgMatch(o, MSGV.sub);
-            case 'alerts': return isOpen(o) && state.alerts.has(o.order_number);
-            case 'cancelled': return o.status === 'cancelled';
-            case 'received': return !!o.received_at && o.status !== 'cancelled';
+            case 'todo': return why.length > 0 && (TV.sub === 'all' || why.includes(TV.sub));
+            case 'onway': return isOpen(o) && !why.length && !markedDone(o);
+            case 'done': return !why.length && (o.status === 'cancelled' || !!o.received_at || markedDone(o));
         }
         return true;
     }));
@@ -252,17 +255,17 @@ function visible() {
 function derived() {
     const open = state.orders.filter(isOpen);
     const flagged = open.filter(o => state.alerts.has(o.order_number));
+    const todo = state.orders.filter(o => todoReasons(o).length);
     const counts = {
-        messages: [...state.threads.entries()].filter(([, ts]) => ts.some(t => (state.messages.get(t.thread_id) || []).some(m => m.direction === 'in' && !m.seen_at))).length,
-        open: open.length, followups: state.orders.filter(o => state.followups.has(o.order_number)).length, rate: state.rateCount, alerts: flagged.length,
-        cancelled: state.orders.filter(o => o.status === 'cancelled').length,
-        received: state.orders.filter(o => o.received_at && o.status !== 'cancelled').length,
+        todo: todo.length,
+        onway: open.filter(o => !todoReasons(o).length && !markedDone(o)).length,
+        done: state.orders.filter(o => !todoReasons(o).length && (o.status === 'cancelled' || o.received_at || markedDone(o))).length,
     };
     return { open, flagged, counts };
 }
 
 function topHtml() {
-    const { open, flagged } = derived();
+    const { open, counts: { todo: todoCount } } = derived();
     const { pages, ok, warns } = pullInfo();
     const trackChecked = state.orders.map(o => o.carrier_checked_at).filter(Boolean).sort().pop() || null;
     const openCards = open.reduce((a, o) => a + (o.quantity || 0), 0);
@@ -290,18 +293,8 @@ function topHtml() {
             <div><span style="font-size:22px; font-weight:600;">${open.length}</span> orders on the way</div>
             <div><span style="font-size:22px; font-weight:600;">${openCards.toLocaleString()}</span> cards</div>
             <div><span style="font-size:22px; font-weight:600;">${money(openMoney)}</span> spent</div>
-            <div style="${flagged.length ? 'color:var(--warning);' : ''}"><span style="font-size:22px; font-weight:600;">${flagged.length}</span> need a look</div>
+            <div style="${todoCount ? 'color:var(--warning);' : ''}"><span style="font-size:22px; font-weight:600;">${todoCount}</span> to do</div>
         </div>
-        ${flagged.length ? `
-            <div style="border:1px solid var(--warning); border-radius:6px; padding:10px 14px; margin-bottom:14px;">
-                <div style="font-weight:600; margin-bottom:6px;">Needs a look</div>
-                ${flagged.map(o => `
-                    <div style="font-size:13px; padding:4px 0;">
-                        <a href="#" class="inc-jump" data-order="${esc(o.order_number)}">${esc(o.seller)}</a>
-                        <span style="color:var(--text-secondary);">· ${esc(o.order_number)} · ${esc(fmtDate(o.ordered_on))} · ${money(o.total)}</span>
-                        <div style="color:var(--warning); font-size:12px;">${state.alerts.get(o.order_number).map(a => esc(ALERT_TEXT[a.alert_type](a.days))).join(' · ')}</div>
-                    </div>`).join('')}
-            </div>` : ''}
     `;
 }
 
@@ -322,34 +315,64 @@ function wireTop(container) {
     });
     container.querySelectorAll('.inc-jump').forEach(a => a.addEventListener('click', (e) => {
         e.preventDefault();
-        state.filter = 'alerts'; state.openOrder = a.dataset.order; draw(container);
+        state.filter = 'todo'; state.openOrder = a.dataset.order; draw(container);
     }));
 }
 
-// ── Messages tab: orders with seller conversations, in the regular order table ──────────────────────
-// Sub-filters: New (unread by you), Waiting on seller, Seller replied, Your messages going out (through Grok).
-// Opening an order shows its conversations and marks new messages as read, as on every other tab.
-const MSGV = (window.__cbmIncMsg ||= { sub: 'all', open: null });
-
-// The Messages tab is the regular order table, limited to orders with seller conversations, plus sub-filters.
-// Which orders a sub-filter keeps:
-function msgMatch(o, sub) {
-    const threads = state.threads.get(o.order_number) || [];
-    const turns = threads.map(t => { const ms = state.messages.get(t.thread_id) || []; const l = ms[ms.length - 1]; return l ? l.direction : null; });
-    const unseen = threads.some(t => (state.messages.get(t.thread_id) || []).some(m => m.direction === 'in' && !m.seen_at));
-    const going = (state.outbox.get(o.order_number) || []).some(m => ['draft', 'approved', 'exported', 'failed', 'unknown'].includes(m.status));
-    switch (sub) {
-        case 'new': return unseen;
-        case 'waiting': return turns.includes('out');
-        case 'replied': return turns.includes('in');
-        case 'outgoing': return going;
-        default: return threads.length > 0 || going;
-    }
+// ── To do: every order that needs you, once, with the reasons as tags ────────────────────────────
+// An order leaves To do by itself when its reasons are cleared (message read, marked received, problem settled...),
+// or when you click Done. A Done order comes back only when something new happens after that: the seller writes,
+// or the carrier delivers it. Reopen (on the Done tab) puts it back at once.
+const TODO = [
+    ['new_msg', 'New message'], ['delivered', 'Delivered, not received'], ['waiting', 'Waiting on seller 3+ days'],
+    ['shipping', 'Shipping problem'], ['problem', 'Held / missing cards'], ['unmatched', 'Card not matched'],
+    ['going', 'Message going out'], ['flagged', 'Flagged by you'], ['cancelled', 'Cancelled'],
+];
+const TODO_LABEL = Object.fromEntries(TODO);
+// You clicked Done (tcg_followups.resolved_at) and nothing new happened since: no seller message and no delivery after that day.
+function markedDone(o) {
+    const mf = state.manualFollow.get(o.order_number);
+    if (!mf?.resolved_at) return false;
+    const day = String(mf.resolved_at).slice(0, 10);
+    for (const t of state.threads.get(o.order_number) || [])
+        for (const m of state.messages.get(t.thread_id) || []) if (m.direction === 'in' && String(m.sent_on) > day) return false;
+    if (o.carrier_delivered_on && String(o.carrier_delivered_on) > day && !o.received_at) return false;
+    return true;
 }
-const MSG_SUBS = [['all', 'All'], ['new', 'New'], ['waiting', 'Waiting on seller'], ['replied', 'Seller replied'], ['outgoing', 'Your messages going out']];
-function msgSubsHtml() {
-    return `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">${MSG_SUBS.map(([k, lab]) =>
-        `<button class="btn msg-sub" data-s="${k}" style="font-size:12px; ${MSGV.sub === k ? 'background:var(--accent); color:#fff;' : ''}">${lab} (${state.orders.filter(o => msgMatch(o, k)).length})</button>`).join('')}</div>`;
+const TV = (window.__cbmIncTodo ||= { sub: 'all' });
+const daysAgo = (d) => Math.floor((Date.now() - new Date(String(d).slice(0, 10) + 'T12:00:00').getTime()) / 86400000);
+function todoReasons(o) {
+    const n = o.order_number, out = [];
+    const mf = state.manualFollow.get(n);
+    const resolvedDay = mf?.resolved_at ? String(mf.resolved_at).slice(0, 10) : null;
+    let unseen = false, waiting = false, lastMsgDay = null;
+    for (const t of state.threads.get(n) || []) {
+        const ms = state.messages.get(t.thread_id) || [];
+        if (ms.some(m => m.direction === 'in' && !m.seen_at)) unseen = true;
+        const l = ms[ms.length - 1];
+        if (l && (!lastMsgDay || String(l.sent_on) > lastMsgDay)) lastMsgDay = String(l.sent_on);
+        if (l && l.direction === 'out') { const d = daysAgo(l.sent_on); if (d >= 3 && d <= 90) waiting = true; }
+    }
+    const resolved = resolvedDay && (!lastMsgDay || lastMsgDay <= resolvedDay);
+    const open = isOpen(o);
+    if (unseen) out.push('new_msg');
+    if (open && o.carrier_delivered_on) out.push('delivered');
+    if (waiting && !resolved) out.push('waiting');
+    if (open && (state.alerts.get(n) || []).some(a => a.alert_type !== 'carrier_delivered')) out.push('shipping');
+    const fr = state.followups.get(n) || [];
+    if (fr.includes('held') || fr.includes('short')) out.push('problem');
+    if (o.status !== 'cancelled' && state.unmatched?.get(n)) out.push('unmatched');
+    if ((state.outbox.get(n) || []).some(m => ['approved', 'exported', 'failed', 'unknown'].includes(m.status))) out.push('going');
+    if (mf?.manual && !mf.resolved_at) out.push('flagged');
+    if (o.status === 'cancelled') out.push('cancelled');                             // you rate the seller (if TCGplayer allows) and click Done
+    if (markedDone(o)) return [];
+    return out;
+}
+function todoChipsHtml() {
+    const todo = state.orders.filter(o => todoReasons(o).length);
+    const chips = [['all', 'All', todo.length], ...TODO.map(([k, l]) => [k, l, todo.filter(o => todoReasons(o).includes(k)).length]).filter(x => x[2] > 0)];
+    return `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">${chips.map(([k, l, c]) =>
+        `<button class="btn todo-sub" data-s="${k}" style="font-size:12px; ${TV.sub === k ? 'background:var(--accent); color:#fff;' : ''}">${l} (${c})</button>`).join('')}</div>`;
 }
 
 function draw(container) {
@@ -358,7 +381,8 @@ function draw(container) {
     container.innerHTML = `
         <div style="display:flex; align-items:center; gap:12px; margin:14px 0 4px;">
             <h2 style="margin:0;">Incoming orders</h2>
-            <button class="btn" id="inc-held" style="margin-left:auto;" title="Cards set aside, missing cards, refunds to review">Held<span class="held-count">${esc(document.getElementById('held-badge')?.textContent > 0 ? ` (${document.getElementById('held-badge').textContent})` : '')}</span></button>
+            <button class="btn" id="inc-rate-sellers" style="margin-left:auto;" title="Orders TCGplayer still lets you rate">Rate sellers (${state.rateCount})</button>
+            <button class="btn" id="inc-held" title="Cards set aside, missing cards, refunds to review">Held<span class="held-count">${esc(document.getElementById('held-badge')?.textContent > 0 ? ` (${document.getElementById('held-badge').textContent})` : '')}</span></button>
         </div>
         <p style="color:var(--text-secondary); font-size:13px; margin:0 0 12px;">
             TCGplayer orders not yet received. TCGplayer never says "Delivered", so an order drops off
@@ -376,6 +400,7 @@ function draw(container) {
     container.querySelectorAll('.inc-filter').forEach(b => b.addEventListener('click', () => { state.filter = b.dataset.f; draw(container); }));
     wireTop(container);
     container.querySelector('#inc-held').addEventListener('click', () => openHeldModal());
+    container.querySelector('#inc-rate-sellers').addEventListener('click', () => openRateSellersModal(container));
     container.querySelector('#inc-fix').addEventListener('click', async () => {
         const m = await matchModule();
         await m.renderMatchFixer(container, () => renderIncoming(container));
@@ -402,6 +427,7 @@ function wireRows(container, root) {
         if (e.key === 'Escape') { state.editTrack = null; drawTable(container); }
     }));
     root.querySelectorAll('.inc-row-resolve').forEach(b => b.addEventListener('click', () => setFollowUp(container, b.dataset.order, false)));
+    root.querySelectorAll('.inc-row-reopen').forEach(b => b.addEventListener('click', () => reopenOrder(container, b.dataset.order)));
     root.querySelectorAll('.inc-stage').forEach(b => b.addEventListener('click', () => openInStaging(container, b)));
     root.querySelectorAll('.inc-recv').forEach(b => b.addEventListener('click', () => setReceived(container, b.dataset.order, true)));
     root.querySelectorAll('.inc-undo').forEach(b => b.addEventListener('click', () => setReceived(container, b.dataset.order, false)));
@@ -409,19 +435,25 @@ function wireRows(container, root) {
 
 function drawTable(container) {
     const wrap = container.querySelector('#inc-table');
-    if (state.filter === 'rate') {
-        // the Rate sellers tab has its own screen (rate-sellers.js)
-        import(`./rate-sellers.js?v=${Date.now()}`).then(m => m.renderRateSellers(wrap, { onChange: (n) => {
-            state.rateCount = n;
-            const b = container.querySelector('.inc-filter[data-f="rate"]');
-            if (b) b.textContent = `Rate sellers (${n})`;
-        } }));
-        return;
-    }
     const rows = visible();
-    const subs = state.filter === 'messages' ? msgSubsHtml() : '';
-    const wireSubs = () => wrap.querySelectorAll('.msg-sub').forEach(b => b.addEventListener('click', () => { MSGV.sub = b.dataset.s; drawTable(container); }));
-    if (!rows.length) { wrap.innerHTML = subs + '<p style="color:var(--text-secondary)">Nothing here.</p>'; wireSubs(); return; }
+    const searching = !!state.seller.trim();
+    const subs = searching ? `<div style="font-size:12px; color:var(--text-secondary); margin-bottom:8px;">Showing matches from every tab.</div>`
+        : state.filter === 'todo' ? todoChipsHtml()
+        : '';
+    const wireSubs = () => {
+        wrap.querySelectorAll('.todo-sub').forEach(b => b.addEventListener('click', () => { TV.sub = b.dataset.s; drawTable(container); }));
+        wrap.querySelectorAll('.todo-rate').forEach(b => b.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const m = await import(`./rate-sellers.js?v=${Date.now()}`);
+            await m.openRateModal(b.dataset.order, async () => { await load(); draw(container); });
+        }));
+        wrap.querySelectorAll('.todo-unmatched').forEach(b => b.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const m = await matchModule();
+            await m.renderMatchFixer(container, () => renderIncoming(container));
+        }));
+    };
+    if (!rows.length) { wrap.innerHTML = subs + `<p style="color:var(--text-secondary)">${state.filter === 'todo' && !searching ? 'Nothing to do right now.' : 'Nothing here.'}</p>`; wireSubs(); return; }
     wrap.innerHTML = subs + `
         <table style="width:100%; border-collapse:collapse;">
             <thead><tr>
@@ -483,9 +515,15 @@ function rowHtml(o) {
                 <div style="font-weight:500;">${esc(o.seller)}</div>
                 <div style="font-size:11px; color:var(--text-secondary);">${esc(o.order_number)}</div>
                 ${msgHtml(o)}
-                ${state.filter === 'followups' ? `<div style="margin-top:3px;">${(state.followups.get(o.order_number) || []).map(r =>
-                    `<span style="font-size:10px; padding:1px 7px; margin-right:3px; border-radius:9px; border:1px solid var(--border); color:var(--text-secondary);">${esc(REASON_LABEL[r] || r)}</span>`).join('')}
-                    <button class="btn inc-row-resolve" data-order="${esc(o.order_number)}" style="font-size:10px; padding:0 8px; margin-left:4px;" title="Take this order off the Follow-ups list until a seller message arrives">Resolved</button></div>` : ''}
+                ${(() => { const why = todoReasons(o); if (!why.length) return '';
+                    return `<div style="margin-top:3px;">${why.map(w => w === 'cancelled'
+                        ? `<span class="todo-rate" data-order="${esc(o.order_number)}" style="font-size:10px; padding:1px 7px; margin-right:3px; border-radius:9px; border:1px solid var(--warning); color:var(--warning); cursor:pointer;" title="Rate this seller (good or bad)">${esc(TODO_LABEL[w])}</span>`
+                        : w === 'unmatched'
+                        ? `<span class="todo-unmatched" style="font-size:10px; padding:1px 7px; margin-right:3px; border-radius:9px; border:1px solid var(--warning); color:var(--warning); cursor:pointer;" title="Open Fix card matches">${esc(TODO_LABEL[w])} (${state.unmatched.get(o.order_number)})</span>`
+                        : `<span style="font-size:10px; padding:1px 7px; margin-right:3px; border-radius:9px; border:1px solid ${w === 'new_msg' ? 'var(--accent)' : 'var(--warning)'}; color:${w === 'new_msg' ? 'var(--accent)' : 'var(--warning)'};">${esc(TODO_LABEL[w])}</span>`).join('')}
+                        <button class="btn inc-row-resolve" data-order="${esc(o.order_number)}" style="font-size:10px; padding:0 8px; margin-left:4px;" title="Nothing more to do: move it to Done. It comes back if the seller writes or it gets delivered.">Done</button></div>`; })()}
+                ${!todoReasons(o).length && markedDone(o) ? `<div style="margin-top:3px; font-size:11px; color:var(--text-secondary);">marked done ${esc(fmtDate(String(state.manualFollow.get(o.order_number).resolved_at).slice(0, 10)))}
+                    <button class="btn inc-row-reopen" data-order="${esc(o.order_number)}" style="font-size:10px; padding:0 8px; margin-left:4px;" title="Put it back on To do">Reopen</button></div>` : ''}
             </td>
             <td style="padding:8px 6px;">
                 <div>${esc(STATUS_LABEL[o.status])}</div>
@@ -523,17 +561,18 @@ async function showLines(container, orderNumber) {
         state.lines.set(orderNumber, data || []);
     }
     const lines = state.lines.get(orderNumber);
-    const reasons = state.followups.get(orderNumber);
-    const switchBtn = reasons
-        ? `<button class="btn inc-resolve" data-order="${esc(orderNumber)}" style="font-size:12px;" title="Stop listing this order under Follow-ups until a seller message arrives">Resolved</button>`
-        : `<button class="btn inc-follow" data-order="${esc(orderNumber)}" style="font-size:12px;">Follow up</button>`;
+    const ord = state.orders.find(x => x.order_number === orderNumber);
+    const reasons = ord ? todoReasons(ord) : [];
+    const switchBtn = reasons.length
+        ? `<button class="btn inc-resolve" data-order="${esc(orderNumber)}" style="font-size:12px;" title="Nothing more to do: move it to Done. It comes back if the seller writes or it gets delivered.">Done</button>`
+        : `<button class="btn inc-follow" data-order="${esc(orderNumber)}" style="font-size:12px;" title="Put this order on To do">Flag for To do</button>`;
     cell.innerHTML = `
         <div style="display:flex; gap:8px; align-items:center; margin:4px 0 8px;">
             ${switchBtn}
             <button class="btn btn-primary inc-msg" data-order="${esc(orderNumber)}" style="font-size:12px;" title="Write a message to this seller (nothing is sent until you approve it)">Message seller</button>
             <button class="btn inc-rate" data-order="${esc(orderNumber)}" style="font-size:12px;" title="Rate this seller on TCGplayer (nothing is sent until you approve it)">Rate seller</button>
             <button class="btn inc-escalate" data-order="${esc(orderNumber)}" style="font-size:12px;" title="Email TCGplayer about this order (Grok sends it from your Hotmail after you approve it)">Escalate</button>
-            <span style="font-size:12px; color:var(--text-secondary);">${reasons ? 'Following up: ' + esc(reasons.map(r => REASON_LABEL[r] || r).join(', ')) : 'Not on the Follow-ups list'}</span>
+            <span style="font-size:12px; color:var(--text-secondary);">${reasons.length ? 'To do: ' + esc(reasons.map(w => TODO_LABEL[w]).join(', ')) : 'Nothing to do on this order'}</span>
         </div>
         ${outboxBlock(orderNumber)}
         ${messagesBlock(orderNumber)}
@@ -674,6 +713,14 @@ async function markSeen(container, orderNumber) {
 }
 
 // "Follow up" puts the order on the Follow-ups list by hand; "Resolved" takes it off until a seller message arrives.
+async function reopenOrder(container, orderNumber) {
+    const { error } = await supabase.from('tcg_followups').upsert(
+        { order_number: orderNumber, manual: false, resolved_at: null, updated_at: new Date().toISOString() }, { onConflict: 'order_number' });
+    if (error) { alert(`Could not save: ${error.message}`); return; }
+    await loadMessages();
+    draw(container);
+}
+
 async function setFollowUp(container, orderNumber, on) {
     const row = on ? { order_number: orderNumber, manual: true, resolved_at: null, updated_at: new Date().toISOString() }
                    : { order_number: orderNumber, manual: false, resolved_at: new Date().toISOString(), updated_at: new Date().toISOString() };
@@ -724,6 +771,33 @@ async function saveTracking(container, orderNumber, raw) {
 // ── Held cards in a window over this page ─────────────────────────────────────
 // The Held page (held.js) draws into any container, so it opens here without leaving Incoming.
 // Closes with X, Esc, a click outside, or when something inside it sends you to another page.
+async function openRateSellersModal(container) {
+    if (document.getElementById('rate-sellers-modal')) return;
+    const overlay = document.createElement('div');
+    overlay.id = 'rate-sellers-modal';
+    overlay.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.65); display:flex; align-items:center; justify-content:center; z-index:900;';
+    overlay.innerHTML = `
+        <div style="background:var(--bg); border:1px solid var(--border); border-radius:10px; width:min(1100px, 96vw); height:92vh; display:flex; flex-direction:column;">
+            <div style="display:flex; align-items:center; padding:8px 14px; border-bottom:1px solid var(--border);">
+                <strong>Rate sellers</strong>
+                <button class="btn" id="rs-modal-x" style="margin-left:auto;" title="Close (Esc)">✕</button>
+            </div>
+            <div id="rs-modal-body" style="flex:1; overflow:auto; padding:6px 18px 18px;"></div>
+        </div>`;
+    document.body.appendChild(overlay);
+    const close = () => {
+        overlay.remove(); document.removeEventListener('keydown', onKey); window.removeEventListener('hashchange', close);
+        const b = container.querySelector('#inc-rate-sellers'); if (b) b.textContent = `Rate sellers (${state.rateCount})`;
+    };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('hashchange', close);
+    overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
+    overlay.querySelector('#rs-modal-x').addEventListener('click', close);
+    const m = await import(`./rate-sellers.js?v=${Date.now()}`);
+    await m.renderRateSellers(overlay.querySelector('#rs-modal-body'), { onChange: (n) => { state.rateCount = n; } });
+}
+
 async function openHeldModal() {
     if (document.getElementById('held-modal')) return;
     const overlay = document.createElement('div');
@@ -815,7 +889,7 @@ async function softRefresh(container) {
         if (fix) fix.textContent = `Fix card matches${state.toFix ? ` (${state.toFix} lines)` : ''}`;
         window.__cbmRefreshIncomingBadge?.();
         window.__cbmSyncLogChanges?.([...changed].map(n => { const o = state.orders.find(x => x.order_number === n); return o ? `${o.seller} (${n.slice(0, 8)})` : n; }));
-        if (state.filter === 'rate' || !changed.size) return;      // the Rate sellers screen is redrawn when you open it
+        if (!changed.size) return;
 
         const wrap = container.querySelector('#inc-table');
         if (!wrap) return;
