@@ -608,6 +608,7 @@ async function showLines(container, orderNumber) {
             <button class="btn btn-primary inc-msg" data-order="${esc(orderNumber)}" style="font-size:12px;" title="Write a message to this seller (nothing is sent until you approve it)">Message seller</button>
             <button class="btn inc-rate" data-order="${esc(orderNumber)}" style="font-size:12px;" title="Rate this seller on TCGplayer (nothing is sent until you approve it)">Rate seller</button>
             <button class="btn inc-escalate" data-order="${esc(orderNumber)}" style="font-size:12px;" title="Email TCGplayer about this order (Grok sends it from your Hotmail after you approve it)">Escalate</button>
+            ${ord && Number(ord.refund_total) > 0 ? `<button class="btn inc-refund-inv" data-order="${esc(orderNumber)}" style="font-size:12px;" title="The order was refunded after its cards went into inventory: lower their cost">Refund → inventory cost</button>` : ''}
             <span style="font-size:12px; color:var(--text-secondary);">${reasons.length ? 'To do: ' + esc(reasons.map(w => TODO_LABEL[w]).join(', ')) : 'Nothing to do on this order'}</span>
         </div>
         ${outboxBlock(orderNumber)}
@@ -628,6 +629,10 @@ async function showLines(container, orderNumber) {
         </table>
         <div style="font-size:11px; color:var(--text-secondary); margin-top:4px;">An orange dot means the line is not tied to one exact card variant yet, so it is not counted in the "On order" columns.</div>`;
     cell.querySelector('.inc-msg')?.addEventListener('click', () => openMessage(container, { orderNumber }));
+    cell.querySelector('.inc-refund-inv')?.addEventListener('click', async () => {
+        const m = await import(`./refund-inventory.js?v=${Date.now()}`);
+        await m.openRefundInventory(orderNumber);
+    });
     cell.querySelector('.inc-escalate')?.addEventListener('click', async () => {
         const m = await import(`./escalate.js?v=${Date.now()}`);
         await m.openEscalateModal(orderNumber, async () => { await loadMessages(); draw(container); });
