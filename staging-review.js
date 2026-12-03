@@ -348,6 +348,7 @@ function renderFilters(container) {
         <button id="reset-filters" class="btn" style="white-space:nowrap;">Reset filters</button>
         <button id="new-local-purchase-btn" class="btn btn-primary" style="white-space:nowrap;">+ New Local Purchase</button>
         <button id="tcgplayer-import-btn" class="btn" style="white-space:nowrap;">Import from TCGPlayer</button>
+        ${String(state.filters.import_batch).startsWith('TCGP_') ? `<button id="add-free-card-btn" class="btn btn-primary" style="white-space:nowrap;" title="The seller included a card that was not on the order">+ Add a card (freebie)</button>` : ''}
 
         <select id="filter-page-size">
             ${PAGE_SIZES.map(s => `<option value="${s}" ${s === state.pageSize ? 'selected' : ''}>${s} per page</option>`).join('')}
@@ -422,6 +423,20 @@ function renderFilters(container) {
 
     bar.querySelector('#tcgplayer-import-btn').addEventListener('click', () => {
         openTcgplayerImportModal(container);
+    });
+
+    // TCGplayer order batch: add a card the seller included that was not on the order
+    bar.querySelector('#add-free-card-btn')?.addEventListener('click', async () => {
+        const { data: one } = await supabase.from('staging').select('order_number').eq('import_batch', state.filters.import_batch).not('order_number', 'is', null).limit(1);
+        const order = one?.[0]?.order_number;
+        if (!order) { alert('Could not find the TCGplayer order for this batch.'); return; }
+        const { data: o } = await supabase.from('tcg_orders').select('seller').eq('order_number', order).maybeSingle();
+        const m = await import(`./tcg-add-card.js?v=${Date.now()}`);
+        await m.openAddFreeCard(order, o?.seller, async () => {
+            await loadFilterCounts();
+            renderFilters(container);
+            await loadAndRenderRows(container);
+        });
     });
 
     bar.querySelector('#refresh-staging').addEventListener('click', async (e) => {

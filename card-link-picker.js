@@ -35,7 +35,7 @@ export function mountCardPicker(host, opts) {
     const num = noZeros(opts.number);
     host.innerHTML = `
         <div style="border:1px solid var(--border); border-radius:6px; padding:8px 10px;">
-            <div style="font-size:12px; margin-bottom:6px;">Link <strong>${esc(opts.what)}</strong> to one of our card versions:</div>
+            <div style="font-size:12px; margin-bottom:6px;">${opts.heading || `Link <strong>${esc(opts.what)}</strong> to one of our card versions:`}</div>
             <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px; align-items:center;">
                 <input class="tp-name" placeholder="Type a card name..." value="${esc(opts.name || '')}" style="width:220px;" />
                 <input class="tp-set" placeholder="Set (optional)" value="${esc(opts.ourSetName || '')}" style="width:190px;" />
@@ -53,8 +53,10 @@ export function mountCardPicker(host, opts) {
         results.insertAdjacentHTML('afterbegin', `<div style="color:var(--danger);">${esc(r || 'Could not link')}</div>`);
         return false;
     };
+    // TCGplayer's pattern/texture text ("Cracked Ice Holo") may be the display name, not our code: match either
+    const wantCode = (ax) => { const v = want[ax]; if (!v) return null; const hit = (AXIS_OPTIONS[ax] || []).find(([code, name]) => code === v || String(name).toLowerCase() === String(v).toLowerCase()); return hit ? hit[0] : v; };
     const axisSelects = () => AX.map(([ax, lab]) => `<label>${lab}<br><select data-axis="${ax}"><option value="">—</option>${(AXIS_OPTIONS[ax] || []).map(([code, name]) =>
-        `<option value="${esc(code)}" ${want[ax] && code === want[ax] ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>`).join('');
+        `<option value="${esc(code)}" ${want[ax] && code === wantCode(ax) ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>`).join('');
     const readAxes = (f, payload) => { f.querySelectorAll('select[data-axis]').forEach(sel => { payload[sel.dataset.axis] = sel.value || null; }); return payload; };
     const variants = (name, set, n) => {
         let q = supabase.from('v_card_variants').select(COLS).order('card_name').order('set_name').order('foil_type').limit(40);
@@ -102,7 +104,7 @@ export function mountCardPicker(host, opts) {
                 <span style="min-width:110px;">${esc(r.rarity || '')}</span>
                 <span style="min-width:150px;">${esc(label(r))}${same(r) ? ' <span style="color:var(--success);">✓ same finish</span>' : ''}</span>
                 <button class="btn tp-new" data-card="${esc(r.card_id)}" data-label="${esc(`${r.card_name} #${r.display_number || r.card_number} · ${r.set_name}`)}" style="font-size:11px; margin-left:auto;" title="Create another version of this card (different finish, stamp, pattern...) and link it">New version…</button>
-                <button class="btn tp-link" data-v="${esc(r.variant_id)}" style="font-size:12px;">Link</button>
+                <button class="btn tp-link" data-v="${esc(r.variant_id)}" style="font-size:12px;">${esc(opts.linkLabel || 'Link')}</button>
             </div>`).join('') + bare.map(c => `
             <div style="display:flex; gap:10px; align-items:center; padding:4px 6px; border:1px dashed var(--border); border-radius:4px; margin-bottom:3px; flex-wrap:wrap; opacity:0.7;">
                 <span style="min-width:200px;"><strong>${esc(c.name)}</strong> <span style="color:var(--text-secondary);">#${esc(c.card_number)}</span></span>

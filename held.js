@@ -117,7 +117,7 @@ function draw(container) {
         <h2 style="margin:0 0 4px;">Held cards</h2>
         <p style="color:var(--text-secondary); font-size:13px; margin:0 0 12px;">
             Cards set aside from a TCGplayer order: wrong condition, error, hold for grading, waiting on the seller.
-            Add photos, then send the seller the order's photo link. Mark each one sent back, refunded, or release it into inventory.
+            Add photos, then send the seller the order's photo link. Mark each one sent back or refunded, or put it back into its order.
         </p>
         ${state.msg ? `<p style="color:var(--success);">${state.msg}</p>` : ''}
         <div style="display:flex; gap:8px; margin-bottom:12px;">
@@ -181,7 +181,7 @@ function cardHtml(c) {
                 <button class="btn held-act" data-a="refunded" style="font-size:12px;">Refunded</button>
                 <button class="btn held-grade" data-on="1" style="font-size:12px;" title="Set it aside for grading: nothing to chase, it stays out of the On hold list and the follow-ups">To the grading pile</button>` : ''}
                 ${inPile ? `<button class="btn held-grade" data-on="0" style="font-size:12px;">Back to on hold</button>` : ''}
-                <button class="btn held-act" data-a="release" style="font-size:12px;">Release to inventory</button>
+                <button class="btn held-act" data-a="release" style="font-size:12px;" title="Undo the hold: the card goes back to its order's staging batch, ready to push onto the same order">Put back into this order</button>
             </div>
             <div class="held-form" style="margin-top:6px;">${editing ? (inKept ? noteOnlyHtml(c) : editHtml(c)) : ''}</div>` : ''}
         </div>`;
@@ -446,18 +446,27 @@ async function act(container, card, action, el) {
             await reload(container, `${esc(card.card_name)} marked refunded.`);
         });
     } else if (action === 'release') {
-        const suggested = Math.max(Number(card.unit_cost || 0) - Number(card.refund_amount || 0), 0);
-        form.innerHTML = `<label>Condition <select class="held-cond">${CONDITIONS.map(x => `<option ${x === (card.condition_raw || '').replace(/ (Reverse )?Holofoil$/i, '') ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
-            <label style="margin-left:8px;">Cost to carry into inventory $<input type="number" class="held-cost" step="0.01" min="0" value="${suggested.toFixed(2)}" style="width:80px;" /></label>
-            <span style="color:var(--text-secondary); font-size:12px; margin-left:6px;">landed cost ${formatPrice(card.unit_cost)}${Number(card.refund_amount) > 0 ? ` minus ${formatPrice(card.refund_amount)} refunded` : ''}</span>
-            <button class="btn btn-primary held-go" style="margin-left:6px;">Send to Staging Review</button>`;
-        form.querySelector('.held-go').addEventListener('click', async () => {
-            const { data, error } = await supabase.rpc('tcg_release_held', { p_held_id: card.id, p_cost: Number(form.querySelector('.held-cost').value), p_condition: form.querySelector('.held-cond').value });
+        // goes back to the SAME order and its original staging batch (sql/tcg_put_back.sql)
+        const go = async (cost, cond) => {
+            const { data, error } = await supabase.rpc('tcg_put_back_held', { p_held_id: card.id, p_cost: cost, p_condition: cond });
             if (error) { alert(error.message); return; }
             window.__cbmStagingPreset = { import_batch: data.batch_id };
             window.__cbmRefreshHeldBadge?.();
             location.hash = '#staging';
-        });
+        };
+        if (!(Number(card.refund_amount) > 0)) {
+            if (!confirm(`Put ${card.card_name} back into its order?
+
+It returns to the order's staging batch with its original cost, ready to push onto the same order.`)) return;
+            await go(null, null);
+            return;
+        }
+        const suggested = Math.max(Number(card.unit_cost || 0) - Number(card.refund_amount || 0), 0);
+        form.innerHTML = `<label>Condition <select class="held-cond">${CONDITIONS.map(x => `<option ${x === (card.condition_raw || '').replace(/ (Reverse )?Holofoil$/i, '') ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+            <label style="margin-left:8px;">Cost to carry into inventory $<input type="number" class="held-cost" step="0.01" min="0" value="${suggested.toFixed(2)}" style="width:80px;" /></label>
+            <span style="color:var(--text-secondary); font-size:12px; margin-left:6px;">landed cost ${formatPrice(card.unit_cost)} minus ${formatPrice(card.refund_amount)} refunded</span>
+            <button class="btn btn-primary held-go" style="margin-left:6px;">Put back into this order</button>`;
+        form.querySelector('.held-go').addEventListener('click', () => go(Number(form.querySelector('.held-cost').value), form.querySelector('.held-cond').value));
     }
 }
 

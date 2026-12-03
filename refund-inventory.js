@@ -2,6 +2,8 @@
 // "Refund -> inventory cost" window (Incoming order detail): a TCGplayer refund came AFTER the order's cards were
 // imported to inventory, so their cost has to come down. The window lists the order's inventory lots, proposes new
 // costs (a full refund = $0), and applies them. Every run is logged per lot and can be undone.
+// A refund the seller paid OUTSIDE TCGplayer (PayPal...) is added in this window too (sql/tcg_external_refunds.sql):
+// TCGplayer's order pages never show it. Both kinds count toward what is left to apply.
 // SQL: sql/tcg_refund_inventory.sql. Changes cost only: nothing on eBay, no prices, no sale amounts.
 
 import { supabase } from './shared.js';
@@ -33,13 +35,16 @@ export async function openRefundInventory(orderNumber, onDone) {
     overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
     overlay.querySelector('#ri-x').addEventListener('click', close);
 
-    const st = { order: null, purchase: null, lots: [], runs: [], msg: '', amount: 0, includeSold: true, zeroExtras: false, picked: new Set(), manual: new Map() };
+    const METHODS = { paypal: 'PayPal', venmo: 'Venmo', check: 'Check', cash: 'Cash', other: 'Other' };
+    const st = { order: null, purchase: null, lots: [], runs: [], ext: [], addExt: false, msg: '', amount: 0, includeSold: true, zeroExtras: false, picked: new Set(), manual: new Map() };
 
     async function load() {
-        const [o, p] = await Promise.all([
+        const [o, p, x] = await Promise.all([
             supabase.from('tcg_orders').select('order_number, seller, total, refund_total, status').eq('order_number', orderNumber).single(),
             supabase.from('purchases').select('id, total_cost, shipping, tax, other_cost, card_count').eq('reference_id', orderNumber).eq('source', 'tcgplayer').order('created_at', { ascending: false }).limit(1),
+            supabase.from('tcg_external_refunds').select('*').eq('order_number', orderNumber).order('received_on', { ascending: false }),
         ]);
+        st.ext = x.data || [];
         if (o.error) throw new Error(o.error.message);
         st.order = o.data;
         st.purchase = (p.data || [])[0] || null;
@@ -55,13 +60,15 @@ export async function openRefundInventory(orderNumber, onDone) {
         }
         const applied = st.runs.filter(x => !x.undone_at).reduce((n, x) => n + Number(x.refund_amount), 0);
         st.applied = applied;
-        st.remaining = Math.max(cents(Number(st.order.refund_total || 0) - applied), 0);
+        st.refundAll = cents(Number(st.order.refund_total || 0) + st.ext.reduce((n, e) => n + Number(e.amount), 0));
+        st.noCost = cents(st.ext.filter(e => e.applies_to === 'none').reduce((n, e) => n + Number(e.amount), 0));   // refunds for cards not in inventory
+        st.remaining = Math.max(cents(st.refundAll - st.noCost - applied), 0);
         st.amount = st.remaining;
         st.picked = new Set(st.lots.filter(x => Number(x.cost_basis) > 0).map(x => x.id));
         st.manual = new Map();
         const extras = Number(st.purchase?.shipping || 0) + Number(st.purchase?.tax || 0) + Number(st.purchase?.other_cost || 0);
         st.hasExtras = extras > 0;
-        st.zeroExtras = st.hasExtras && st.amount >= Number(st.order.total || 0) - 0.005;
+        st.zeroExtras = st.hasExtras && st.refundAll >= Number(st.order.total || 0) - 0.005 && st.amount >= st.refundAll - 0.005;
     }
 
     // proposed cost per lot: the refund is spread over the ticked lots in proportion to their cost; a refund that covers
@@ -93,7 +100,25 @@ export async function openRefundInventory(orderNumber, onDone) {
         body.innerHTML = `
             <div style="display:flex; gap:18px; flex-wrap:wrap; align-items:baseline;">
                 <strong>${esc(o.seller)}</strong><span style="font-size:12px; color:var(--text-secondary);">${esc(o.order_number)}</span>
-                <span style="font-size:13px;">Paid ${money(o.total)} · Refunded <strong>${money(o.refund_total)}</strong>${st.applied ? ` · already applied to cost ${money(st.applied)}` : ''}</span>
+                <span style="font-size:13px;">Paid ${money(o.total)} · Refunded <strong>${money(st.refundAll)}</strong>${Number(o.refund_total) > 0 && st.ext.length ? ` (${money(o.refund_total)} by TCGplayer + ${money(st.refundAll - Number(o.refund_total))} outside TCGplayer)` : st.ext.length ? ' (outside TCGplayer)' : ''}${st.applied ? ` · already applied to cost ${money(st.applied)}` : ''}</span>
+            </div>
+            <div style="margin:8px 0;">
+                ${st.ext.map(e => `<div style="font-size:12px; padding:2px 0;">${money(e.amount)} by ${esc(METHODS[e.method] || e.method)} on ${esc(e.received_on)}${e.note ? ` · ${esc(e.note)}` : ''}${e.applies_to === 'none' ? ' <span style="color:var(--text-secondary);">· no inventory cost change (card not in inventory)</span>' : ''}
+                    <button class="btn ri-ext-del" data-id="${esc(e.id)}" style="font-size:10px; padding:0 6px; margin-left:6px;">Remove</button></div>`).join('')}
+                ${st.addExt ? `
+                <div style="border:1px solid var(--accent); border-radius:6px; padding:8px 10px; margin-top:4px; font-size:12px;">
+                    A refund the seller paid outside TCGplayer (TCGplayer's order page never shows it):
+                    <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:end; margin-top:6px;">
+                        <label>Amount $<br><input type="number" id="ri-ext-amt" step="0.01" min="0.01" style="width:90px;" /></label>
+                        <label>Paid by<br><select id="ri-ext-method">${Object.entries(METHODS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+                        <label>Received on<br><input type="date" id="ri-ext-date" value="${new Date().toISOString().slice(0, 10)}" /></label>
+                        <label style="flex:1; min-width:160px;">Note<br><input type="text" id="ri-ext-note" placeholder="optional" style="width:100%;" /></label>
+                        <label style="flex-basis:100%;"><input type="checkbox" id="ri-ext-none" /> This refund was for a card that is <strong>not in inventory</strong> (for example one I returned), or a postage reimbursement: record it but do not change any inventory cost</label>
+                        <button class="btn btn-primary" id="ri-ext-save" style="font-size:12px;">Save refund</button>
+                        <button class="btn" id="ri-ext-cancel" style="font-size:12px;">Cancel</button>
+                    </div>
+                    <div id="ri-ext-err" style="color:var(--danger); min-height:14px;"></div>
+                </div>` : `<button class="btn" id="ri-ext-add" style="font-size:12px;">+ Refund received outside TCGplayer (PayPal...)</button>`}
             </div>
             <p style="font-size:12px; color:var(--text-secondary); margin:6px 0 10px;">
                 The refund lowers what these cards cost you. Costs change only in inventory and sales profit: nothing changes on eBay, no prices, no sale amounts.
@@ -123,7 +148,7 @@ export async function openRefundInventory(orderNumber, onDone) {
                 <button class="btn btn-primary" id="ri-apply" style="margin-left:auto;">Apply to inventory</button>
             </div>
             <div id="ri-err" style="font-size:12px; color:var(--danger); min-height:16px;"></div>` :
-            `<p style="font-size:13px;">The whole refund (${money(o.refund_total)}) has been applied to this order's inventory cost.</p>`}
+            `<p style="font-size:13px;">${st.refundAll > 0 ? `${st.noCost >= st.refundAll - 0.005 ? 'Recorded. This refund does not change any inventory cost.' : `The whole refund (${money(st.refundAll)}) has been dealt with${st.noCost ? ` (${money(st.noCost)} needed no inventory change)` : ''}.`}` : 'No refund recorded yet: add the one you received above.'}</p>`}
             ${st.runs.length ? `<h4 style="margin:14px 0 4px;">Applied so far</h4>${st.runs.map(r => `
                 <div style="font-size:12px; padding:4px 0; border-top:1px solid var(--border);">
                     ${esc(new Date(r.applied_at).toLocaleString())} · ${money(r.refund_amount)} applied · cost ${money(r.old_total_cost)} → ${money(r.new_total_cost)} on the purchase
@@ -134,6 +159,25 @@ export async function openRefundInventory(orderNumber, onDone) {
     }
 
     function wire() {
+        body.querySelector('#ri-ext-add')?.addEventListener('click', () => { st.addExt = true; draw(); });
+        body.querySelector('#ri-ext-cancel')?.addEventListener('click', () => { st.addExt = false; draw(); });
+        body.querySelector('#ri-ext-save')?.addEventListener('click', async () => {
+            const amount = cents(body.querySelector('#ri-ext-amt').value), err = body.querySelector('#ri-ext-err');
+            if (!(amount > 0)) { err.textContent = 'Enter the amount you received.'; return; }
+            const { error } = await supabase.from('tcg_external_refunds').insert({
+                order_number: orderNumber, amount, method: body.querySelector('#ri-ext-method').value,
+                received_on: body.querySelector('#ri-ext-date').value || new Date().toISOString().slice(0, 10),
+                note: body.querySelector('#ri-ext-note').value.trim() || null,
+                applies_to: body.querySelector('#ri-ext-none').checked ? 'none' : 'inventory' });
+            if (error) { err.textContent = error.message; return; }
+            st.addExt = false; await load(); st.msg = `Saved: ${money(amount)} received outside TCGplayer. It now counts as refund to apply below.`; draw();
+        });
+        body.querySelectorAll('.ri-ext-del').forEach(b => b.addEventListener('click', async () => {
+            if (!confirm('Remove this refund entry? (Costs already changed stay as they are; use Undo for that.)')) return;
+            const { error } = await supabase.from('tcg_external_refunds').delete().eq('id', b.dataset.id);
+            if (error) { alert(error.message); return; }
+            await load(); draw();
+        }));
         const amt = body.querySelector('#ri-amt');
         if (!amt) { body.querySelectorAll('.ri-undo').forEach(b => b.addEventListener('click', () => undo(b.dataset.id))); return; }
         amt.addEventListener('change', () => { st.amount = Math.min(Math.max(Number(amt.value) || 0, 0.01), st.remaining); st.manual.clear(); draw(); });

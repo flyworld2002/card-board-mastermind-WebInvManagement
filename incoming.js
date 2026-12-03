@@ -122,6 +122,15 @@ async function load() {
     } catch { state.ratingsWaiting = []; }
     try { state.rateCount = await (await import(`./rate-sellers.js?v=${Date.now()}`)).countRateCandidates(); } catch { state.rateCount = 0; }
     try { state.toFix = await (await matchModule()).countLinesToFix(); } catch { state.toFix = 0; }
+    try {   // refunds received outside TCGplayer (PayPal...): added to the order row's "refunded" line
+        const { data } = await supabase.from('tcg_external_refunds').select('order_number, amount, method').limit(5000);
+        state.extRefunds = new Map();
+        for (const x of data || []) {
+            const e = state.extRefunds.get(x.order_number) || { amount: 0, methods: new Set() };
+            e.amount += Number(x.amount); e.methods.add(x.method);
+            state.extRefunds.set(x.order_number, e);
+        }
+    } catch { state.extRefunds = new Map(); }
     try {
         const { data } = await supabase.from('tcg_order_lines').select('order_number').neq('match_status', 'matched').limit(5000);
         state.unmatched = new Map();
@@ -581,7 +590,10 @@ function rowHtml(o) {
             <td style="padding:8px 6px; text-align:right;">${o.quantity ?? '—'}</td>
             <td style="padding:8px 6px; text-align:right;">
                 ${money(o.total)}
-                ${Number(o.refund_total) > 0 ? `<div style="font-size:11px; color:var(--warning);">refunded ${money(o.refund_total)}</div>` : ''}
+                ${(() => { const x = state.extRefunds?.get(o.order_number); const t = Number(o.refund_total) || 0;
+                    if (!t && !x) return '';
+                    const how = x ? ` (${t ? money(t) + ' by TCGplayer + ' : ''}${money(x.amount)} ${[...x.methods].map(m => ({ paypal: 'PayPal', venmo: 'Venmo', check: 'check', cash: 'cash', other: 'other' }[m] || m)).join('/')})` : '';
+                    return `<div style="font-size:11px; color:var(--warning);">refunded ${money(t + (x ? x.amount : 0))}${how}</div>`; })()}
             </td>
             <td style="padding:8px 6px; text-align:right; white-space:nowrap;">${action} ${flow}</td>
         </tr>
@@ -608,7 +620,7 @@ async function showLines(container, orderNumber) {
             <button class="btn btn-primary inc-msg" data-order="${esc(orderNumber)}" style="font-size:12px;" title="Write a message to this seller (nothing is sent until you approve it)">Message seller</button>
             <button class="btn inc-rate" data-order="${esc(orderNumber)}" style="font-size:12px;" title="Rate this seller on TCGplayer (nothing is sent until you approve it)">Rate seller</button>
             <button class="btn inc-escalate" data-order="${esc(orderNumber)}" style="font-size:12px;" title="Email TCGplayer about this order (Grok sends it from your Hotmail after you approve it)">Escalate</button>
-            ${ord && Number(ord.refund_total) > 0 ? `<button class="btn inc-refund-inv" data-order="${esc(orderNumber)}" style="font-size:12px;" title="The order was refunded after its cards went into inventory: lower their cost">Refund → inventory cost</button>` : ''}
+            ${ord && (Number(ord.refund_total) > 0 || ord.received_at) ? `<button class="btn inc-refund-inv" data-order="${esc(orderNumber)}" style="font-size:12px;" title="The order was refunded (by TCGplayer, or by the seller through PayPal...) after its cards went into inventory: lower their cost">Refund → inventory cost</button>` : ''}
             <span style="font-size:12px; color:var(--text-secondary);">${reasons.length ? 'To do: ' + esc(reasons.map(w => TODO_LABEL[w]).join(', ')) : 'Nothing to do on this order'}</span>
         </div>
         ${outboxBlock(orderNumber)}
@@ -898,7 +910,7 @@ function snapshot() {
     for (const o of state.orders) {
         const n = o.order_number;
         const threads = state.threads.get(n) || [];
-        m.set(n, JSON.stringify([o, state.alerts.get(n), state.followups.get(n), state.manualFollow.get(n), state.outbox.get(n),
+        m.set(n, JSON.stringify([o, state.extRefunds?.get(n)?.amount, state.alerts.get(n), state.followups.get(n), state.manualFollow.get(n), state.outbox.get(n),
             threads, threads.map(t => state.messages.get(t.thread_id))]));
     }
     return m;
