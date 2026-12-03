@@ -279,9 +279,35 @@ async function loadAndRenderRows(container) {
 // Filters bar
 // ----------------------------------------------------------------
 
+// On a TCGplayer order's batch: a strip with that order's seller and a button straight back to Incoming orders
+// (where you rate the seller and mark it Done).
+async function updateOrderStrip(container) {
+    let strip = container.querySelector('#order-strip');
+    const batch = String(state.filters.import_batch || '');
+    if (!batch.startsWith('TCGP_')) { strip?.remove(); return; }
+    if (!strip) {
+        strip = document.createElement('div');
+        strip.id = 'order-strip';
+        strip.style.cssText = 'display:flex; gap:10px; align-items:center; flex-wrap:wrap; border:1px solid var(--accent); border-radius:6px; padding:6px 12px; margin:0 0 10px; font-size:13px;';
+        container.querySelector('#filters-bar').before(strip);
+    }
+    strip.dataset.batch = batch;
+    const { data: one } = await supabase.from('staging').select('order_number').eq('import_batch', batch).not('order_number', 'is', null).limit(1);
+    const order = one?.[0]?.order_number;
+    if (strip.dataset.batch !== batch) return;                 // the filter changed while this was loading
+    if (!order) { strip.remove(); return; }
+    const { data: o } = await supabase.from('tcg_orders').select('seller').eq('order_number', order).maybeSingle();
+    if (strip.dataset.batch !== batch) return;
+    strip.innerHTML = `
+        <span><strong>${escapeHtml(o?.seller || 'TCGplayer order')}</strong> <span style="color:var(--text-secondary); font-size:12px;">${escapeHtml(order)}</span></span>
+        <button class="btn btn-primary" id="os-back" style="font-size:12px; margin-left:auto;">← Back to Incoming orders</button>`;
+    strip.querySelector('#os-back').addEventListener('click', () => { location.hash = '#incoming'; });
+}
+
 function renderFilters(container) {
     const bar = container.querySelector('#filters-bar');
     const c = state.counts;
+    updateOrderStrip(container);
 
     // Helper to generate options with counts
     const makeOptions = (field, data) => {
