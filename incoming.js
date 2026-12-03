@@ -241,7 +241,9 @@ function fmtActivity(key) {
 const expectedOn = (o) => o.carrier_delivered_on || o.carrier_est_delivery || o.est_delivery || null;
 
 // sort: survives leaving the page (module state resets on navigation)
-const SORT = (window.__cbmIncSort ||= { key: 'ordered', asc: false });
+// each tab remembers its own sort; To do opens on last activity (newest first)
+const SORTS = (window.__cbmIncSorts ||= { todo: { key: 'activity', asc: false }, onway: { key: 'ordered', asc: false }, done: { key: 'ordered', asc: false } });
+const curSort = () => SORTS[state.filter] || SORTS.onway;
 const SORT_KEYS = {
     ordered: (o) => day(o.ordered_on) || '',
     activity: (o) => lastActivity(o).key || '',
@@ -249,13 +251,14 @@ const SORT_KEYS = {
     expected: (o) => expectedOn(o) || '9999-12-31',
 };
 function sortRows(rows) {
+    const SORT = curSort();
     const f = SORT_KEYS[SORT.key] || SORT_KEYS.ordered;
     const dir = SORT.asc ? 1 : -1;
     return rows.map(o => [f(o), o]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0) * dir
         || String(b[1].ordered_on).localeCompare(String(a[1].ordered_on))).map(x => x[1]);
 }
 const sortTh = (key, label, align = 'left') =>
-    `<th class="inc-sort" data-k="${key}" style="text-align:${align}; cursor:pointer; user-select:none;" title="Sort by ${label}">${label}${SORT.key === key ? (SORT.asc ? ' ▲' : ' ▼') : ''}</th>`;
+    `<th class="inc-sort" data-k="${key}" style="text-align:${align}; cursor:pointer; user-select:none;" title="Sort by ${label}">${label}${curSort().key === key ? (curSort().asc ? ' ▲' : ' ▼') : ''}</th>`;
 
 function visible() {
     const q = state.seller.trim().toLowerCase();
@@ -348,6 +351,7 @@ const TODO = [
     ['new_msg', 'New message'], ['waiting', 'Waiting on seller 3+ days'],
     ['shipping', 'Shipping problem'], ['problem', 'Held / missing cards'],
     ['going', 'Message going out'], ['flagged', 'Flagged by you'], ['cancelled', 'Cancelled'],
+    ['staged', 'In staging'],
 ];
 const TODO_LABEL = Object.fromEntries(TODO);
 // You clicked Done (tcg_followups.resolved_at) and nothing new happened since: no seller message and no delivery after it.
@@ -394,6 +398,8 @@ function todoReasons(o) {
     if ((state.outbox.get(n) || []).some(m => ['approved', 'exported', 'failed', 'unknown'].includes(m.status))) out.push('going');
     if (mf?.manual && !mf.resolved_at) out.push('flagged');
     if (o.status === 'cancelled') out.push('cancelled');                             // you rate the seller (if TCGplayer allows) and click Done
+    // opened in Staging Review: it stays here until YOU click Done (received_by 'staging_open'; older staged orders are unaffected)
+    if (o.received_by === 'staging_open') out.push('staged');
     if (markedDone(o)) return [];
     return out;
 }
@@ -502,7 +508,7 @@ function drawTable(container) {
     wireRows(container, wrap);
     wireSubs();
     wrap.querySelectorAll('.inc-sort').forEach(th => th.addEventListener('click', () => {
-        const k = th.dataset.k;
+        const k = th.dataset.k, SORT = curSort();
         if (SORT.key === k) SORT.asc = !SORT.asc;
         else { SORT.key = k; SORT.asc = (k === 'seller' || k === 'expected'); }   // dates newest first, names A-Z, soonest delivery first
         drawTable(container);
@@ -537,7 +543,7 @@ function rowHtml(o) {
             ? (o.received_by === 'manual'
                 ? `<button class="btn inc-stage" data-order="${esc(o.order_number)}" style="font-size:12px;">Open in Staging Review</button>
                    <button class="btn inc-undo" data-order="${esc(o.order_number)}" style="font-size:11px;">Undo received</button>`
-                : o.received_by === 'staging'
+                : (o.received_by === 'staging' || o.received_by === 'staging_open')
                     ? `<button class="btn inc-stage" data-order="${esc(o.order_number)}" style="font-size:12px;">Staging Review</button>`
                     : `<span style="font-size:11px; color:var(--text-secondary);">in system</span>`)
             : `<button class="btn btn-primary inc-stage" data-order="${esc(o.order_number)}" style="font-size:12px;">Open in Staging Review</button>`;
@@ -790,7 +796,7 @@ async function openInStaging(container, btn) {
     const o = state.orders.find(x => x.order_number === btn.dataset.order);
     if (!o.received_at && !confirm(`Open ${o.seller}'s order in Staging Review?
 
-Its ${o.quantity ?? ''} cards are added to staging and the order is marked received.`)) return;
+Its ${o.quantity ?? ''} cards are added to staging. The order moves to To do (In staging) and stays there until you click Done.`)) return;
     btn.disabled = true;
     const { data, error } = await supabase.rpc('stage_tcg_order', { p_order: o.order_number });
     if (error) { btn.disabled = false; alert(`Could not stage this order: ${error.message}`); return; }

@@ -36,6 +36,17 @@ async function load() {
     const lk = await supabase.from('tcg_order_lines').select(LINE_SELECT).eq('match_source', 'manual').limit(3000);
     if (lk.error) throw new Error(lk.error.message);
     st.linked = groupLines(lk.data || []);
+    // newest link first, so a wrong link is the first thing in the list: when each product was linked, and to what
+    const tp = await supabase.from('tcg_products').select('product_id, printing, updated_at').eq('source', 'manual').limit(5000);
+    const at = new Map((tp.data || []).map(r => [`${r.product_id}|${r.printing}`, r.updated_at]));
+    const ids = [...new Set(st.linked.map(g => g.lines[0].variant_id).filter(Boolean))];
+    const names = new Map();
+    for (let i = 0; i < ids.length; i += 150) {
+        const { data } = await supabase.from('v_card_variants').select('variant_id, card_name, card_number, display_number, set_name, foil_label, pattern_label, texture_label, stamp_label').in('variant_id', ids.slice(i, i + 150));
+        for (const v of data || []) names.set(v.variant_id, `${v.card_name} #${v.display_number || v.card_number} · ${v.set_name} · ${[v.foil_label, v.pattern_label, v.texture_label, v.stamp_label].filter(Boolean).join(' · ') || 'Non-Holo'}`);
+    }
+    for (const g of st.linked) { const l = g.lines[0]; g.linkedAt = at.get(`${l.product_id}|${l.printing}`) || null; g.linkedTo = names.get(l.variant_id) || null; }
+    st.linked.sort((a, b) => String(b.linkedAt || '').localeCompare(String(a.linkedAt || '')) || b.qty - a.qty);
 }
 
 export async function countLinesToFix() {
@@ -96,7 +107,7 @@ function groupHtml(g) {
     const open = st.open === g.key;
     const link = l.product_id ? `<a href="https://www.tcgplayer.com/product/${l.product_id}" target="_blank" rel="noopener">TCGplayer page</a>` : '<span style="color:var(--text-secondary);">no product id</span>';
     const status = st.tab === 'linked'
-        ? '<span style="color:var(--success);">linked by you</span>'
+        ? `<span style="color:var(--success);">linked by you${g.linkedAt ? ` ${esc(new Date(g.linkedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}` : ''}</span>${g.linkedTo ? ` <span style="color:var(--text-secondary);">→ <strong style="color:var(--text);">${esc(g.linkedTo)}</strong></span>` : ''}`
         : l.match_status === 'card_only' ? '<span style="color:var(--warning);">card found, no variant for this finish yet</span>'
         : '<span style="color:var(--danger);">no card found</span>';
     return `

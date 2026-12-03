@@ -145,7 +145,7 @@ BEGIN
         IF ln.card_id IS NULL THEN v_unmatched := v_unmatched + 1; END IF;
     END LOOP;
     IF v_staged = 0 THEN RAISE EXCEPTION 'Order % has no card lines', p_order; END IF;
-    UPDATE tcg_orders SET received_at = COALESCE(received_at, now()), received_by = COALESCE(received_by, 'staging'), last_changed_at = now()
+    UPDATE tcg_orders SET received_at = COALESCE(received_at, now()), received_by = COALESCE(received_by, 'staging_open'), last_changed_at = now()
     WHERE order_number = p_order;
     RETURN jsonb_build_object('already', false, 'batch_id', v_batch, 'staged', v_staged, 'unmatched', v_unmatched);
 END $f$;
