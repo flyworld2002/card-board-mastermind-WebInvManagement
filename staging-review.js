@@ -300,8 +300,20 @@ async function updateOrderStrip(container) {
     if (strip.dataset.batch !== batch) return;
     strip.innerHTML = `
         <span><strong>${escapeHtml(o?.seller || 'TCGplayer order')}</strong> <span style="color:var(--text-secondary); font-size:12px;">${escapeHtml(order)}</span></span>
+        <button class="btn" id="os-sync" style="font-size:12px;" title="You linked cards after opening this order here: copy the current card links (version, stamp...) onto the rows that are not pushed yet. Quantity, cost and condition stay.">↻ Refresh card links</button>
+        <span id="os-msg" style="font-size:12px; color:var(--success);"></span>
         <button class="btn btn-primary" id="os-back" style="font-size:12px; margin-left:auto;">← Back to Incoming orders</button>`;
     strip.querySelector('#os-back').addEventListener('click', () => { location.hash = '#incoming'; });
+    strip.querySelector('#os-sync').addEventListener('click', async (e) => {
+        e.target.disabled = true;
+        const { data, error } = await supabase.rpc('tcg_resync_staging', { p_order: order });
+        e.target.disabled = false;
+        const msg = strip.querySelector('#os-msg');
+        if (error) { msg.style.color = 'var(--danger)'; msg.textContent = error.message; return; }
+        msg.style.color = 'var(--success)';
+        msg.textContent = data.updated ? `${data.updated} row${data.updated === 1 ? '' : 's'} updated from the current links.` : 'Already matches the current links.';
+        if (data.updated) await loadAndRenderRows(container);
+    });
 }
 
 function renderFilters(container) {
