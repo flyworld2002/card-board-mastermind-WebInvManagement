@@ -381,9 +381,6 @@ function wire(container) {
             await reload(container, `${esc(card.card_name)} is back on hold.`);
         });
         el.querySelector('.held-norefund')?.addEventListener('click', async () => {
-            if (!confirm(`Move ${card.card_name} to No refund needed?
-
-You will not chase a refund (you absorb the cost). It leaves the On hold list and the follow-ups. You can move it back any time.`)) return;
             const flags = [...new Set([...(card.flags || []), 'no_refund'])];
             const { error } = await supabase.from('tcg_held_cards').update({ flags }).eq('id', id);
             if (error) { alert(error.message); return; }
