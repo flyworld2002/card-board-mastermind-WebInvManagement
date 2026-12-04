@@ -36,7 +36,7 @@ const state = {
     expandedRowId: null,
     tcgMarks: new Map(),   // staging_id -> tcg_staged_lines row (rows that came from a TCGplayer order)
     selectedIds: new Set(),
-    sort: { column: null, ascending: true }, // null = default order_date/card_name sort
+    sorts: [], // up to 3 sort levels {column, ascending}; empty = default order_date/card_name sort. Click = one column, Shift+click = add a level
     // Last batch-action summary (push/delete/rematch), rendered into
     // .batch-progress by renderTable. Needed because every batch action
     // ends with loadAndRenderRows(), which wipes the whole table wrapper
@@ -244,8 +244,13 @@ async function loadAndRenderRows(container) {
     const from = state.page * state.pageSize;
     const to = from + state.pageSize - 1;
 
-    if (state.sort.column) {
-        query = query.order(state.sort.column, { ascending: state.sort.ascending, nullsFirst: false });
+    if (state.sorts.length) {
+        for (const sv of state.sorts) {
+            // the Variant column sorts by its parts: foil type, pattern, texture, stamp
+            for (const col of (sv.column === 'variant' ? ['foil_type', 'foil_pattern', 'texture', 'stamp_type'] : [sv.column])) {
+                query = query.order(col, { ascending: sv.ascending, nullsFirst: false });
+            }
+        }
     } else {
         query = query
             .order('order_date', { ascending: false })
@@ -507,9 +512,9 @@ function renderFilters(container) {
 // ----------------------------------------------------------------
 
 function sortTh(label, column, style = '') {
-    const isActive = state.sort.column === column;
-    const arrow = isActive ? (state.sort.ascending ? ' ▲' : ' ▼') : '';
-    return `<th class="sortable-th" data-sort-column="${column}" style="${style} cursor:pointer; user-select:none;" title="Sort by ${escapeHtml(label)}">${escapeHtml(label)}${arrow}</th>`;
+    const i = state.sorts.findIndex(x => x.column === column);
+    const arrow = i >= 0 ? ` ${state.sorts[i].ascending ? '▲' : '▼'}${state.sorts.length > 1 ? `<sup>${i + 1}</sup>` : ''}` : '';
+    return `<th class="sortable-th" data-sort-column="${column}" style="${style} cursor:pointer; user-select:none;" title="Click to sort by ${escapeHtml(label)}. Shift+click adds it as another sort level (up to 3).">${escapeHtml(label)}${arrow}</th>`;
 }
 
 function renderTable(container) {
@@ -572,7 +577,7 @@ function renderTable(container) {
                     ${sortTh('Card name', 'card_name')}
                     ${sortTh('Set', 'set_name')}
                     ${sortTh('Condition', 'condition')}
-                    <th>Variant</th>
+                    ${sortTh('Variant', 'variant')}
                     ${sortTh('Qty', 'quantity', 'width:45px;')}
                     ${sortTh('Cost', 'cost_per_card', 'width:70px;')}
                     ${sortTh('List Price', 'listing_price', 'width:70px;')}
@@ -597,12 +602,20 @@ function renderTable(container) {
 
     // Sortable column headers
     wrap.querySelectorAll('.sortable-th').forEach(th => {
-        th.addEventListener('click', async () => {
+        th.addEventListener('click', async (e) => {
             const column = th.dataset.sortColumn;
-            if (state.sort.column === column) {
-                state.sort.ascending = !state.sort.ascending;
+            if (String(state.batchMessage || '').startsWith('Sorting is limited')) state.batchMessage = null;
+            const at = state.sorts.findIndex(x => x.column === column);
+            if (e.shiftKey) {
+                // Shift+click: add this column as the next level (max 3), or flip it if it is already one
+                if (at >= 0) state.sorts[at].ascending = !state.sorts[at].ascending;
+                else if (state.sorts.length < 3) state.sorts.push({ column, ascending: true });
+                else { state.batchMessage = 'Sorting is limited to 3 columns. Click a header (without Shift) to start over.'; }
+                window.getSelection()?.removeAllRanges();
+            } else if (state.sorts.length === 1 && at === 0) {
+                state.sorts[0].ascending = !state.sorts[0].ascending;
             } else {
-                state.sort = { column, ascending: true };
+                state.sorts = [{ column, ascending: true }];
             }
             state.page = 0;
             await loadAndRenderRows(container);
