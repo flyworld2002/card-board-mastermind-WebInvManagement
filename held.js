@@ -231,6 +231,7 @@ function shortHtml() {
                         ${w.short_note ? `<span style="font-size:12px; color:var(--text-secondary);">${esc(w.short_note)}</span>` : ''}
                     </div>
                     <div style="display:flex; gap:6px; margin-top:4px; flex-wrap:wrap;">
+                        <button class="btn short-arrived" style="font-size:12px;" title="The card showed up after all: it goes back into this order's staging batch, ready to push">It arrived</button>
                         ${w.short_resolved_at ? `<button class="btn short-reopen" style="font-size:12px;">Reopen</button>`
                             : `<button class="btn short-resolve" style="font-size:12px;">Resolved</button>`}
                     </div>
@@ -257,6 +258,23 @@ function wireShort(container) {
                 if (error) { alert(error.message); return; }
                 await reload(container, 'Settled. It is off the work list.');
             });
+        });
+        row.querySelector('.short-arrived')?.addEventListener('click', async () => {
+            const w = state.short.find(x => x.staging_id === id);
+            let qty = 1;
+            if (Number(w?.qty) > 1) {
+                const a = prompt(`${w.card_name}: how many of the ${w.qty} missing cards arrived?`, '1');
+                if (a === null) return;
+                qty = Math.floor(Number(a));
+                if (!(qty >= 1 && qty <= Number(w.qty))) { alert(`Enter a number from 1 to ${w.qty}.`); return; }
+            } else if (!confirm(`${w?.card_name || 'This card'} arrived after all?
+
+It goes back into this order's staging batch, ready to push onto the same order.`)) return;
+            const { data, error } = await supabase.rpc('tcg_short_arrived', { p_staging_id: id, p_qty: qty });
+            if (error) { alert(error.message); return; }
+            window.__cbmStagingPreset = { import_batch: data.batch_id };
+            window.__cbmRefreshHeldBadge?.();
+            location.hash = '#staging';
         });
         row.querySelector('.short-reopen')?.addEventListener('click', async () => {
             const { error } = await supabase.rpc('tcg_reopen_short', { p_staging_id: id });
