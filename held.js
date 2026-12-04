@@ -180,6 +180,7 @@ function cardHtml(c) {
                 ${inKept ? `<button class="btn held-unkeep" style="font-size:12px;">Back to on hold</button>` : ''}
                 ${isHeld ? `<button class="btn held-act" data-a="returned" style="font-size:12px;">Sent back</button>
                 <button class="btn held-act" data-a="refunded" style="font-size:12px;">Refunded</button>
+                <button class="btn held-norefund" style="font-size:12px;" title="You will not get a refund: you absorb the cost. The card moves to No refund needed and leaves the work list.">No refund needed</button>
                 <button class="btn held-grade" data-on="1" style="font-size:12px;" title="Set it aside for grading: nothing to chase, it stays out of the On hold list and the follow-ups">To the grading pile</button>` : ''}
                 ${inPile ? `<button class="btn held-grade" data-on="0" style="font-size:12px;">Back to on hold</button>` : ''}
                 <button class="btn held-act" data-a="release" style="font-size:12px;" title="Undo the hold: the card goes back to its order's staging batch, ready to push onto the same order">Put back into this order</button>
@@ -378,6 +379,15 @@ function wire(container) {
             const { error } = await supabase.rpc('tcg_unkeep_held', { p_held_id: id });
             if (error) { alert(error.message); return; }
             await reload(container, `${esc(card.card_name)} is back on hold.`);
+        });
+        el.querySelector('.held-norefund')?.addEventListener('click', async () => {
+            if (!confirm(`Move ${card.card_name} to No refund needed?
+
+You will not chase a refund (you absorb the cost). It leaves the On hold list and the follow-ups. You can move it back any time.`)) return;
+            const flags = [...new Set([...(card.flags || []), 'no_refund'])];
+            const { error } = await supabase.from('tcg_held_cards').update({ flags }).eq('id', id);
+            if (error) { alert(error.message); return; }
+            await reload(container, `${esc(card.card_name)} moved to No refund needed.`);
         });
         el.querySelectorAll('.held-grade').forEach(b => b.addEventListener('click', async () => {
             const on = b.dataset.on === '1';
