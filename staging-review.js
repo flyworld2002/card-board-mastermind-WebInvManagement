@@ -836,13 +836,9 @@ function renderRow(container, row) {
 const HOLD_REASONS = [
     ['wrong_condition', 'Wrong condition'], ['wrong_item', 'Wrong item'], ['error', 'Error card'],
     ['grading', 'Hold for grading'], ['waiting_seller', 'Waiting on seller'],
+    ['personal', 'Personal (keeping it)'], ['no_refund', 'No refund needed'],
 ];
 
-const KEEP_REASONS = [
-    ['damaged', 'Damaged, too poor to sell'], ['lower_condition', 'Lower condition than listed, will sell later'],
-    ['wrong_card', 'Wrong card, keeping it'], ['small_value', 'Not worth chasing'], ['other', 'Other (write a note)'],
-];
-const KEEP_LABEL = Object.fromEntries(KEEP_REASONS);
 const CONDITIONS = ['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged'];
 
 function wireTcgPanel(container, td, row) {
@@ -870,34 +866,13 @@ function wireTcgPanel(container, td, row) {
             })));
     });
 
-    td.querySelector('.tcg-keep-btn').addEventListener('click', () => {
-        if (left < 1) { form.innerHTML = '<span style="color:var(--text-secondary);">No cards left on this line to keep.</span>'; return; }
-        form.innerHTML = `
-            <label>How many to keep?
-                <input type="number" class="tcg-keep-qty" min="1" max="${left}" value="1" style="width:70px;" /></label>
-            <select class="tcg-keep-reason" style="margin-left:8px;"><option value="">Pick a reason...</option>${KEEP_REASONS.map(([k, l]) => `<option value="${k}">${escapeHtml(l)}</option>`).join('')}</select>
-            <input type="text" class="tcg-keep-note" placeholder="Note (required for Other)" style="width:220px; margin-left:6px;" />
-            <button class="btn btn-primary tcg-keep-save" type="button" style="margin-left:6px;">Keep</button>
-            <div class="tcg-keep-msg" style="color:var(--danger); font-size:12px; margin-top:4px;"></div>`;
-        form.querySelector('.tcg-keep-save').addEventListener('click', () => {
-            const reason = form.querySelector('.tcg-keep-reason').value;
-            if (!reason) { form.querySelector('.tcg-keep-msg').textContent = 'Pick a reason first.'; return; }
-            done(supabase.rpc('tcg_keep_cards', {
-                p_staging_id: row.staging_id,
-                p_qty: Number(form.querySelector('.tcg-keep-qty').value),
-                p_reason: reason,
-                p_note: form.querySelector('.tcg-keep-note').value.trim() || null,
-            }));
-        });
-    });
-
     td.querySelector('.tcg-hold-btn').addEventListener('click', () => {
         if (left < 1) { form.innerHTML = '<span style="color:var(--text-secondary);">No cards left on this line to hold.</span>'; return; }
         form.innerHTML = `
             <div style="margin-bottom:6px;">
                 <label>How many to hold?
                     <input type="number" class="tcg-hold-qty" min="1" max="${left}" value="1" style="width:70px;" /></label>
-                <span style="color:var(--text-secondary); font-size:12px; margin-left:6px;">Each held card is its own record; the rest go to inventory.</span>
+                <span style="color:var(--text-secondary); font-size:12px; margin-left:6px;">Each held card is its own record; the rest go to inventory. Personal and No refund needed take the card off the work list; Grading goes to the grading pile.</span>
             </div>
             <div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:6px;">
                 ${HOLD_REASONS.map(([k, label]) => `<label style="display:flex; gap:4px; align-items:center;"><input type="checkbox" class="tcg-hold-flag" value="${k}" />${label}</label>`).join('')}
@@ -1063,7 +1038,6 @@ function renderExpandedRow(container, row) {
                 <div style="display:flex; gap:8px; margin-top:8px;">
                     <button class="btn tcg-short-btn" type="button">Short (didn't arrive)</button>
                     <button class="btn tcg-hold-btn" type="button">Hold (set aside)</button>
-                    <button class="btn tcg-keep-btn" type="button" title="It arrived wrong but you will not chase the seller: set it aside with a reason, out of inventory and off the work list">Keep (no refund)</button>
                 </div>
                 <div class="tcg-form" style="margin-top:8px;"></div>
             </div>` : ''}

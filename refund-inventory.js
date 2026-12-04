@@ -45,6 +45,8 @@ export async function openRefundInventory(orderNumber, onDone) {
             supabase.from('tcg_external_refunds').select('*').eq('order_number', orderNumber).order('received_on', { ascending: false }),
         ]);
         st.ext = x.data || [];
+        const sp = await supabase.rpc('tcg_spread_preview', { p_order: orderNumber });
+        st.spread = sp.error ? null : sp.data;
         if (o.error) throw new Error(o.error.message);
         st.order = o.data;
         st.purchase = (p.data || [])[0] || null;
@@ -58,7 +60,7 @@ export async function openRefundInventory(orderNumber, onDone) {
             st.lots = (l.data || []).sort((a, b) => String(a.card_master?.name).localeCompare(String(b.card_master?.name)));
             st.runs = r.data || [];
         }
-        const applied = st.runs.filter(x => !x.undone_at).reduce((n, x) => n + Number(x.refund_amount), 0);
+        const applied = st.runs.filter(x => !x.undone_at && !String(x.note || '').startsWith('spread:')).reduce((n, x) => n + Number(x.refund_amount), 0);
         st.applied = applied;
         st.refundAll = cents(Number(st.order.refund_total || 0) + st.ext.reduce((n, e) => n + Number(e.amount), 0));
         st.noCost = cents(st.ext.filter(e => e.applies_to === 'none').reduce((n, e) => n + Number(e.amount), 0));   // refunds for cards not in inventory
@@ -124,6 +126,14 @@ export async function openRefundInventory(orderNumber, onDone) {
                 The refund lowers what these cards cost you. Costs change only in inventory and sales profit: nothing changes on eBay, no prices, no sale amounts.
                 A full refund sets the cost to $0. A smaller one is spread over the ticked lots in proportion to their cost. You can type a different new cost on any lot.</p>
             ${st.msg ? `<div style="font-size:12px; color:var(--success); margin-bottom:6px;">${esc(st.msg)}</div>` : ''}
+            ${Number(st.spread?.remaining) > 0 ? `
+            <div style="border:1px solid var(--accent); border-radius:6px; padding:8px 12px; margin:6px 0 10px; font-size:13px;">
+                <strong>Shipping and tax of the refunded cards: ${money(st.spread.remaining)} still to add.</strong>
+                <div style="font-size:12px; color:var(--text-secondary); margin:3px 0 6px;">
+                    The seller refunded ${money(st.spread.refunded_value)} of cards, but the order's shipping and tax stay yours. Their share goes onto the cards of this order that are already in inventory (${(st.spread.lots || []).length} lot${(st.spread.lots || []).length === 1 ? '' : 's'}), in proportion to each card's cost. You can undo it below.</div>
+                <button class="btn btn-primary" id="ri-spread" style="font-size:12px;">Add ${money(st.spread.remaining)} to the cards in inventory</button>
+                <span id="ri-spread-err" style="color:var(--danger); font-size:12px; margin-left:8px;"></span>
+            </div>` : ''}
             ${st.remaining > 0 ? `
             <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap; font-size:13px; margin-bottom:8px;">
                 <label>Refund to apply $<input type="number" id="ri-amt" step="0.01" min="0.01" max="${st.remaining.toFixed(2)}" value="${st.amount.toFixed(2)}" style="width:90px;" /></label>
@@ -151,7 +161,7 @@ export async function openRefundInventory(orderNumber, onDone) {
             `<p style="font-size:13px;">${st.refundAll > 0 ? `${st.noCost >= st.refundAll - 0.005 ? 'Recorded. This refund does not change any inventory cost.' : `The whole refund (${money(st.refundAll)}) has been dealt with${st.noCost ? ` (${money(st.noCost)} needed no inventory change)` : ''}.`}` : 'No refund recorded yet: add the one you received above.'}</p>`}
             ${st.runs.length ? `<h4 style="margin:14px 0 4px;">Applied so far</h4>${st.runs.map(r => `
                 <div style="font-size:12px; padding:4px 0; border-top:1px solid var(--border);">
-                    ${esc(new Date(r.applied_at).toLocaleString())} · ${money(r.refund_amount)} applied · cost ${money(r.old_total_cost)} → ${money(r.new_total_cost)} on the purchase
+                    ${esc(new Date(r.applied_at).toLocaleString())} · ${String(r.note || '').startsWith('spread:') ? `${money(r.refund_amount)} of shipping/tax added` : `${money(r.refund_amount)} applied`} · cost ${money(r.old_total_cost)} → ${money(r.new_total_cost)} on the purchase
                     ${r.undone_at ? `<span style="color:var(--text-secondary);">· undone ${esc(new Date(r.undone_at).toLocaleString())}</span>`
                         : `<button class="btn ri-undo" data-id="${esc(r.id)}" style="font-size:11px; margin-left:8px;">Undo</button>`}
                 </div>`).join('')}` : ''}`;
@@ -159,6 +169,15 @@ export async function openRefundInventory(orderNumber, onDone) {
     }
 
     function wire() {
+        body.querySelector('#ri-spread')?.addEventListener('click', async (e) => {
+            if (!confirm(`Add ${money(st.spread.remaining)} of shipping and tax to the cost of this order's cards in inventory?
+
+It is spread in proportion to their cost, and logged so you can undo it.`)) return;
+            e.target.disabled = true;
+            const { data, error } = await supabase.rpc('tcg_spread_to_inventory', { p_order: orderNumber, p_amount: Number(st.spread.remaining) });
+            if (error) { e.target.disabled = false; body.querySelector('#ri-spread-err').textContent = error.message; return; }
+            await load(); st.msg = `Added ${money(data.added)} to ${data.lots} lot${data.lots === 1 ? '' : 's'}. The order's cost in inventory is now ${money(data.new_total)}.`; draw();
+        });
         body.querySelector('#ri-ext-add')?.addEventListener('click', () => { st.addExt = true; draw(); });
         body.querySelector('#ri-ext-cancel')?.addEventListener('click', () => { st.addExt = false; draw(); });
         body.querySelector('#ri-ext-save')?.addEventListener('click', async () => {

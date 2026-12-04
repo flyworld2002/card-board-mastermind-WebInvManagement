@@ -24,7 +24,7 @@ BEGIN
 
     -- reverse in place
     IF FOUND AND s.id IS NOT NULL AND s.status <> 'processed' AND COALESCE(h.refund_amount, 0) = 0 AND p_cost IS NULL AND p_condition IS NULL THEN
-        IF h.status = 'kept' THEN UPDATE tcg_staged_lines SET kept_qty = GREATEST(kept_qty - 1, 0) WHERE staging_id = h.staging_id;
+        IF l.kept_qty > 0 AND (h.status = 'kept' OR l.held_qty = 0) THEN UPDATE tcg_staged_lines SET kept_qty = GREATEST(kept_qty - 1, 0) WHERE staging_id = h.staging_id;
         ELSE UPDATE tcg_staged_lines SET held_qty = GREATEST(held_qty - 1, 0) WHERE staging_id = h.staging_id; END IF;
         UPDATE tcg_held_cards SET status = 'released', resolved_at = now() WHERE id = h.id;
         PERFORM _tcg_recompute(h.staging_id);

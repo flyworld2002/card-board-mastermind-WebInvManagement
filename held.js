@@ -17,9 +17,11 @@ const esc = (s) => (s ?? '').toString()
 const REASONS = [
     ['wrong_condition', 'Wrong condition'], ['wrong_item', 'Wrong item'], ['error', 'Error card'],
     ['grading', 'Hold for grading'], ['waiting_seller', 'Waiting on seller'],
+    ['personal', 'Personal (keeping it)'], ['no_refund', 'No refund needed'],
 ];
-const REASON_LABEL = { ...Object.fromEntries(REASONS), kept: 'Kept, no refund' };
+const REASON_LABEL = { ...Object.fromEntries(REASONS), kept: 'No refund needed' };
 const KEEP_REASONS = [
+    ['personal', 'Personal'], ['no_refund', 'No refund needed'],
     ['damaged', 'Damaged, too poor to sell'], ['lower_condition', 'Lower condition than listed, will sell later'],
     ['wrong_card', 'Wrong card, keeping it'], ['small_value', 'Not worth chasing'], ['other', 'Other (write a note)'],
 ];
@@ -104,7 +106,7 @@ async function reload(container, msg) {
 function draw(container) {
     const held = state.cards.filter(c => c.status === 'held');
     const grading = state.cards.filter(c => c.status === 'grading');      // set aside for grading: nothing to chase
-    const kept = state.cards.filter(c => c.status === 'kept');            // kept without a refund: nothing to chase
+    const kept = state.cards.filter(c => c.status === 'kept');            // no refund needed (personal, or you will not chase the seller): nothing to chase
     const done = state.cards.filter(c => !['held', 'grading', 'kept'].includes(c.status));
     const list = state.tab === 'held' ? held : state.tab === 'grading' ? grading : state.tab === 'kept' ? kept : state.tab === 'done' ? done : [];
     const byOrder = new Map();
@@ -121,7 +123,7 @@ function draw(container) {
         </p>
         ${state.msg ? `<p style="color:var(--success);">${state.msg}</p>` : ''}
         <div style="display:flex; gap:8px; margin-bottom:12px;">
-            ${tabBtn('held', `On hold (${held.length})`)}${tabBtn('grading', `Grading pile (${grading.length})`)}${tabBtn('short', `Missing cards (${state.short.filter(w => w.is_open).length})`)}${tabBtn('kept', `Kept, no refund (${kept.length})`)}${tabBtn('refunds', `Refunds to review (${state.refunds.length})`)}${tabBtn('done', `Resolved (${done.length})`)}
+            ${tabBtn('held', `On hold (${held.length})`)}${tabBtn('grading', `Grading pile (${grading.length})`)}${tabBtn('short', `Missing cards (${state.short.filter(w => w.is_open).length})`)}${tabBtn('kept', `No refund needed (${kept.length})`)}${tabBtn('refunds', `Refunds to review (${state.refunds.length})`)}${tabBtn('done', `Resolved (${done.length})`)}
         </div>
         <div id="held-body">${state.tab === 'short' ? shortHtml() : state.tab === 'refunds' ? refundsHtml() : (byOrder.size ? [...byOrder].map(([o, cs]) => orderHtml(o, cs)).join('') : '<p style="color:var(--text-secondary);">Nothing here.</p>')}</div>`;
     container.querySelectorAll('.held-tab').forEach(b => b.addEventListener('click', () => { state.tab = b.dataset.t; state.edit = null; draw(container); }));
@@ -175,7 +177,6 @@ function cardHtml(c) {
             ${active ? `
             <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
                 <button class="btn held-edit" style="font-size:12px;">${inKept ? 'Note' : 'Reasons / note'}</button>
-                ${isHeld || inPile ? `<button class="btn held-keep" style="font-size:12px;" title="You will not chase the seller: take it off the work list (it stays out of inventory for now)">Keep it, no refund</button>` : ''}
                 ${inKept ? `<button class="btn held-unkeep" style="font-size:12px;">Back to on hold</button>` : ''}
                 ${isHeld ? `<button class="btn held-act" data-a="returned" style="font-size:12px;">Sent back</button>
                 <button class="btn held-act" data-a="refunded" style="font-size:12px;">Refunded</button>
@@ -355,7 +356,6 @@ function wire(container) {
             state.edit = null;
             await reload(container);
         });
-        el.querySelector('.held-keep')?.addEventListener('click', () => keepForm(container, card, el));
         el.querySelector('.held-unkeep')?.addEventListener('click', async () => {
             const { error } = await supabase.rpc('tcg_unkeep_held', { p_held_id: id });
             if (error) { alert(error.message); return; }
@@ -410,23 +410,6 @@ function wire(container) {
             if (error) { alert(error.message); return; }
             await reload(container, 'Refund assigned.');
         });
-    });
-}
-
-// "Keep it, no refund": you will not chase the seller, so the card leaves the work list. A reason is required.
-function keepForm(container, card, el) {
-    const form = el.querySelector('.held-form');
-    form.innerHTML = `<select class="held-keep-reason"><option value="">Pick a reason...</option>${KEEP_REASONS.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select>
-        <input type="text" class="held-keep-note" placeholder="Note (required for Other)" style="width:240px; margin-left:6px;" />
-        <button class="btn btn-primary held-keep-go" style="margin-left:6px;">Keep it</button>
-        <span class="held-keep-msg" style="font-size:12px; color:var(--danger); margin-left:6px;"></span>`;
-    form.querySelector('.held-keep-go').addEventListener('click', async () => {
-        const reason = form.querySelector('.held-keep-reason').value;
-        const msg = form.querySelector('.held-keep-msg');
-        if (!reason) { msg.textContent = 'Pick a reason first.'; return; }
-        const { error } = await supabase.rpc('tcg_keep_held', { p_held_id: card.id, p_reason: reason, p_note: form.querySelector('.held-keep-note').value.trim() || null });
-        if (error) { msg.textContent = error.message; return; }
-        await reload(container, `${esc(card.card_name)} kept without a refund. It is no longer on the work list.`);
     });
 }
 
