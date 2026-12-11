@@ -60,7 +60,10 @@ export function buildBody(s) {
             // no price in the list; the photo link (if ticked) goes last.
             // Variant info = the finish from the order line ("Near Mint Reverse Holofoil" -> "Reverse Holofoil");
             // a plain non-holo has none. The condition word itself is not listed.
-            const variantOf = (raw) => String(raw || '').replace(/^\s*(Near Mint|Lightly Played|Moderately Played|Heavily Played|Damaged)\s*/i, '').trim();
+            // Plain "Holofoil" is dropped too (Fei 2026-12-11): holos above Rare and Cosmos holos are just name + number.
+            // Only "Reverse Holofoil" (and any other finish) stays, since that is what tells the seller which print.
+            const variantOf = (raw) => String(raw || '').replace(/^\s*(Near Mint|Lightly Played|Moderately Played|Heavily Played|Damaged)\s*/i, '').trim()
+                .replace(/^Holofoil$/i, '');
             const groups = new Map();
             for (const c of cards) {
                 const v = variantOf(c.listed);
