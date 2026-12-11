@@ -55,8 +55,17 @@ export function buildBody(s) {
     const cards = s.cards.filter(c => s.selected.has(c.key));
     const sum = cards.reduce((a, c) => a + (c.type === 'short' ? c.paid * c.qty : c.paid), 0);
     switch (s.kind) {
-        case 'condition':
-            return `${hi}\n\nThank you for order ${o.order_number}. It arrived, but ${cards.length === 1 ? 'this card is' : 'these cards are'} not in the condition listed:\n${cards.map(cardLine).join('\n') || '- (pick the cards above)'}\n${link}\nCould you please refund ${cards.length === 1 ? 'it' : 'them'}${sum ? ` (${money(sum)})` : ''}, or let me know how you would like to handle it? Thank you!`;
+        case 'condition': {
+            // Fei 2026-12-11: short generic opener for a new thread. Same card twice -> "x2 Name"; no condition and
+            // no price in the list; the photo link (if ticked) goes last.
+            const groups = new Map();
+            for (const c of cards) {
+                const k = `${c.name}${c.number ? ` #${c.number}` : ''}`;
+                groups.set(k, (groups.get(k) || 0) + (c.type === 'short' ? (c.qty || 1) : 1));
+            }
+            const lines = [...groups].map(([k, n]) => `- ${n > 1 ? `x${n} ` : ''}${k}`);
+            return `Hi sorry to bother, I got the order.\n\nCondition Issues:\n${lines.join('\n') || '- (pick the cards above)'}\n${link}`.trimEnd();
+        }
         case 'missing':
             return `${hi}\n\nOrder ${o.order_number} has arrived, but ${cards.length === 1 ? 'this card was' : 'these cards were'} not in the package:\n${cards.map(cardLine).join('\n') || '- (pick the cards above)'}\n${link}\nCould you please send ${cards.length === 1 ? 'it' : 'them'} or refund ${sum ? money(sum) : 'the difference'}? Thank you!`;
         case 'wrong_item':
