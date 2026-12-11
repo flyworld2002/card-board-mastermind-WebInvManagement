@@ -171,11 +171,25 @@ export async function renderSoldOut(container) {
         <div class="pagination" id="so-pagination"></div>
     `;
 
+    // v_tcg_on_order has more than 1000 rows (one per variant on an open order), and PostgREST caps an
+    // unbounded select at 1000, so the rest silently never arrived and those cards showed "—" in the
+    // On order column (e.g. Pokemon Catcher, Delta Reign). Page through it like inventory.js does.
+    const loadOnOrder = async () => {
+        const rows = [];
+        for (let from = 0; ; from += 1000) {
+            const { data, error } = await supabase.from('v_tcg_on_order').select('*').order('variant_id').range(from, from + 999);
+            if (error) return { data: rows, error };
+            rows.push(...(data || []));
+            if (!data || data.length < 1000) break;
+        }
+        return { data: rows };
+    };
+
     const [, soldOutRes, setsRes, onOrderRes] = await Promise.all([
         loadAxisOptions(),
         supabase.from('v_sold_out').select('*'),
         supabase.from('card_sets').select('id, name, series').order('name'),
-        supabase.from('v_tcg_on_order').select('*'),
+        loadOnOrder(),
     ]);
     // On order: TCGplayer orders not yet received (Incoming page). A failure here only hides the column data.
     state.onOrder = new Map((onOrderRes.data || []).map(r => [r.variant_id, r]));
