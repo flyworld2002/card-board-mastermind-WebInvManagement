@@ -64,9 +64,12 @@ export function buildBody(s) {
             // Only "Reverse Holofoil" (and any other finish) stays, since that is what tells the seller which print.
             const variantOf = (raw) => String(raw || '').replace(/^\s*(Near Mint|Lightly Played|Moderately Played|Heavily Played|Damaged)\s*/i, '').trim()
                 .replace(/^Holofoil$/i, '');
+            // A pattern (Poke Ball / Master Ball / Energy Symbol ...) is its own card to the seller, so it is shown
+            // instead of the finish: "Bronzor #66 (Master Ball Pattern)".
+            const patternLabel = (p) => String(p).split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') + ' Pattern';
             const groups = new Map();
             for (const c of cards) {
-                const v = variantOf(c.listed);
+                const v = c.pattern ? patternLabel(c.pattern) : variantOf(c.listed);
                 const k = `${c.name}${c.number ? ` #${c.number}` : ''}${v ? ` (${v})` : ''}`;
                 groups.set(k, (groups.get(k) || 0) + (c.type === 'short' ? (c.qty || 1) : 1));
             }
@@ -117,10 +120,22 @@ async function loadContext(orderNumber) {
         if (r.error) throw new Error(r.error.message);
         lines = r.data || [];
     }
+    // A held card often has no number of its own (TCGplayer's order line names don't carry one) and no pattern,
+    // so take the number from the card catalogue and the pattern (Poke Ball / Master Ball ...) from the order line.
+    const heldRows = held.data || [];
+    const heldLineIds = [...new Set(heldRows.map(h => h.line_id).filter(Boolean))];
+    const heldCardIds = [...new Set(heldRows.map(h => h.card_id).filter(Boolean))];
+    const [hl, hc] = await Promise.all([
+        heldLineIds.length ? supabase.from('tcg_order_lines').select('id, foil_pattern').in('id', heldLineIds) : { data: [] },
+        heldCardIds.length ? supabase.from('card_master').select('id, card_number').in('id', heldCardIds) : { data: [] },
+    ]);
+    const patternByLine = new Map((hl.data || []).map(x => [x.id, x.foil_pattern]));
+    const numberByCard = new Map((hc.data || []).map(x => [x.id, x.card_number]));
     const cards = [];
-    for (const h of held.data || []) {
+    for (const h of heldRows) {
         const flags = h.flags || [];
-        cards.push({ key: `h:${h.id}`, type: flags.includes('wrong_item') ? 'wrong_item' : 'condition', name: h.card_name, number: h.card_number,
+        cards.push({ key: `h:${h.id}`, type: flags.includes('wrong_item') ? 'wrong_item' : 'condition', name: h.card_name,
+            number: h.card_number || numberByCard.get(h.card_id) || '', pattern: patternByLine.get(h.line_id) || '',
             listed: h.condition_raw, paid: Number(h.unit_cost || 0), note: h.note || '', flags });
     }
     for (const r of shortRows.data || []) {
