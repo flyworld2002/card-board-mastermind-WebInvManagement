@@ -144,6 +144,7 @@ let state = {
     template: null,          // the one currently open, or null when on the landing view
     resolvedRows: [],        // resolve_listing_prices() output
     listingRowsByPLId: {},   // platform_listing_id -> platform_listings row (sync_enabled/status/pushed_*/external_id)
+    onTheWay: new Map(),     // variant_id -> { qty, orders: [{ order_number, seller, status, est, tracking, qty }] } — open TCGplayer orders
     groups: [],              // listing_card_groups for this template
     profiles: [],
     unimportedCount: 0,      // platform_listings rows for this listing_id not yet in the roster
@@ -676,6 +677,9 @@ async function loadListing(container) {
         state.resolvedRows = resolved || [];
         state.groups = groups || [];
 
+        // Cards on the way (open TCGplayer orders) for the little truck next to Available.
+        await loadOnTheWay(state.resolvedRows.map(r => r.variant_id).filter(Boolean));
+
         // Computed default eBay variation name for every queued row — via
         // render_variation_name() (migration 037, the same function
         // create_listing()/_do_promotions() use at push time). Fetched for
@@ -828,6 +832,70 @@ function resolvedQtyCellHTML(r, diff) {
 // listing's claim is subtracted. A gap between them (e.g. "0/11") means
 // real stock is tied up elsewhere and this card is a Balance candidate,
 // visible without having to open the Balance modal first.
+// ── On the way: cards on open TCGplayer orders (Fei 2026-12-10) ─────────────
+// A small truck + "+N" next to Available; hover for the orders (seller, status, estimated
+// delivery, tracking, qty). Data: v_tcg_on_order (one row per variant with qty on open orders,
+// paged because it passes 1000 rows) + the order lines/orders behind it for just this roster's cards.
+// Never blocks the roster: any failure just means no truck.
+async function loadOnTheWay(variantIds) {
+    state.onTheWay = new Map();
+    try {
+        const wanted = new Set(variantIds);
+        if (!wanted.size) return;
+        const viewRows = [];
+        for (let from = 0; ; from += 1000) {
+            const { data, error } = await supabase.from('v_tcg_on_order').select('*').order('variant_id').range(from, from + 999);
+            if (error) return;
+            viewRows.push(...(data || []));
+            if (!data || data.length < 1000) break;
+        }
+        const mine = viewRows.filter(r => wanted.has(r.variant_id));
+        if (!mine.length) return;
+
+        const ids = mine.map(r => r.variant_id);
+        const lines = [];
+        for (let i = 0; i < ids.length; i += 80) {
+            const { data } = await supabase.from('tcg_order_lines').select('variant_id, order_number, quantity').in('variant_id', ids.slice(i, i + 80));
+            lines.push(...(data || []));
+        }
+        const orderNums = [...new Set(mine.flatMap(r => r.order_numbers || []))];
+        const orders = new Map();
+        for (let i = 0; i < orderNums.length; i += 50) {
+            const { data } = await supabase.from('tcg_orders')
+                .select('order_number, seller, status, est_delivery, tracking_number, carrier')
+                .in('order_number', orderNums.slice(i, i + 50));
+            for (const o of data || []) orders.set(o.order_number, o);
+        }
+        for (const r of mine) {
+            const open = new Set(r.order_numbers || []);
+            const per = new Map();   // order_number -> qty of this card on that order
+            for (const l of lines) {
+                if (l.variant_id === r.variant_id && open.has(l.order_number)) per.set(l.order_number, (per.get(l.order_number) || 0) + (l.quantity || 0));
+            }
+            const detail = [...per].map(([order_number, qty]) => {
+                const o = orders.get(order_number) || {};
+                return { order_number, qty, seller: o.seller, status: o.status, est: o.est_delivery, tracking: o.tracking_number, carrier: o.carrier };
+            }).sort((a, b) => String(a.est || '9999').localeCompare(String(b.est || '9999')));
+            state.onTheWay.set(r.variant_id, { qty: r.on_order_qty, orders: detail });
+        }
+    } catch (e) {
+        console.warn('on-the-way load failed (truck icon hidden)', e);
+    }
+}
+
+function onTheWayBadgeHTML(r) {
+    const o = state.onTheWay.get(r.variant_id);
+    if (!o || !o.qty) return '';
+    const fmt = (d) => d ? new Date(d + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'no date';
+    const lines = [`${o.qty} on the way (${o.orders.length} open order${o.orders.length === 1 ? '' : 's'})`];
+    for (const x of o.orders) {
+        lines.push(`${x.qty} from ${x.seller || 'unknown seller'} · ${String(x.status || '').replace(/_/g, ' ')} · est ${fmt(x.est)}`
+            + (x.tracking ? ` · ${x.carrier || 'tracking'} ${x.tracking}` : ''));
+    }
+    return `<span class="lp-on-the-way" style="font-size:11px; margin-left:4px; color:var(--accent); white-space:nowrap; cursor:help;"
+                  title="${escapeHtml(lines.join('\n'))}">🚚 +${o.qty}</span>`;
+}
+
 function availableQtyText(r) {
     if (r.available_qty == null) return '-';
     if (r.total_inventory_qty == null || r.total_inventory_qty === r.available_qty) return String(r.available_qty);
@@ -1958,6 +2026,7 @@ function rowHTML(r) {
                 ? (isGatedIn(r) ? '<span style="color:var(--success); font-size:12px;">yes</span>' : '<span style="color:var(--text-secondary); font-size:12px;">no</span>')
                 : '<span style="color:var(--text-secondary); font-size:12px;">n/a</span>'}</td>
             <td><span class="lp-available-cell" title="Available for this listing / total owned in inventory">${availableQtyText(r)}</span>
+                ${onTheWayBadgeHTML(r)}
                 <a href="#" class="lp-balance-qty-link" data-variant-id="${r.variant_id}" data-card-label="${escapeHtml(cardLabel(r))}" data-row-id="${r.row_id}"
                    style="font-size:10px; margin-left:4px; color:var(--accent);" title="Balance quantity across every listing that offers this card">Balance</a>
             </td>
