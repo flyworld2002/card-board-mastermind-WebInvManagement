@@ -58,9 +58,13 @@ export function buildBody(s) {
         case 'condition': {
             // Fei 2026-12-11: short generic opener for a new thread. Same card twice -> "x2 Name"; no condition and
             // no price in the list; the photo link (if ticked) goes last.
+            // Variant info = the finish from the order line ("Near Mint Reverse Holofoil" -> "Reverse Holofoil");
+            // a plain non-holo has none. The condition word itself is not listed.
+            const variantOf = (raw) => String(raw || '').replace(/^\s*(Near Mint|Lightly Played|Moderately Played|Heavily Played|Damaged)\s*/i, '').trim();
             const groups = new Map();
             for (const c of cards) {
-                const k = `${c.name}${c.number ? ` #${c.number}` : ''}`;
+                const v = variantOf(c.listed);
+                const k = `${c.name}${c.number ? ` #${c.number}` : ''}${v ? ` (${v})` : ''}`;
                 groups.set(k, (groups.get(k) || 0) + (c.type === 'short' ? (c.qty || 1) : 1));
             }
             const lines = [...groups].map(([k, n]) => `- ${n > 1 ? `x${n} ` : ''}${k}`);
